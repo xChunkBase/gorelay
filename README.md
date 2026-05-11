@@ -61,16 +61,18 @@ Apps Script can't carry, an optional Cloudflare Worker fills in.
 4. **Deploy → New deployment → Web app**:
    - Execute as: **Me**
    - Who has access: **Anyone**
-5. Copy the Deployment ID. That's your `--script-id`.
+5. Copy the Deployment ID. That's your `--script-id` (or an entry in `script_ids`).
 
 For multi-script load balancing: repeat the deployment under a
 different Google account (one per account is the cleanest split,
 since Apps Script quota is per-account), get each Deployment ID,
-and pass them all:
+and pass them all — either as repeated flags:
 
 ```
 --script-id ID_1 --script-id ID_2 --script-id ID_3
 ```
+
+…or as a `script_ids` array in `config.json`.
 
 `AUTH_KEY` must be the same value in every deployment.
 
@@ -81,7 +83,8 @@ Skip this if you don't want `--http-tunnel-hosts`,
 
 ```bash
 cd deploy/cloudflare-worker/
-# Edit worker.js — set PSK to the same value as your --auth-key
+# Edit worker.js — set PSK to the same value as your auth-key
+# (the --auth-key flag or the auth_key entry in config.json)
 npx wrangler@latest deploy
 ```
 
@@ -95,11 +98,34 @@ npx wrangler@latest deploy
 ```
 
 Wrangler creates the Worker, registers the Durable Object, and prints
-the URL. That URL is your `--worker-url`.
+the URL. That URL is your `--worker-url` (or `worker_url` in config).
 
 ### 3. Run gorelay
 
-Bare minimum:
+gorelay reads its config from three sources, merged in this order
+(each one overrides the previous):
+
+1. **Built-in defaults.**
+2. **A JSON config file.** Path is `--config <file>`, default `./config.json`.
+   The default path is optional — if `config.json` isn't there, gorelay
+   just skips it. If you pass `--config` explicitly, the file must exist
+   and parse cleanly or startup fails.
+3. **Command-line flags.** Only flags you actually pass override config;
+   leaving a flag off does *not* reset the config value to its default.
+
+`--auth-key` and at least one `--script-id` must end up set from *some*
+source — neither has to come from flags specifically. Putting both in
+`config.json` and running bare `./gorelay` works.
+
+A template lives at `config.json.example`; copy it, edit the placeholders,
+and you're set:
+
+```bash
+cp config.json.example config.json
+./gorelay
+```
+
+Bare-minimum, all-flags:
 
 ```bash
 ./gorelay --auth-key SECRET --script-id ID
@@ -134,6 +160,9 @@ Everything (with SOCKS5 listener and parallel H2 connections):
           --h2-conns 3
 ```
 
+Mixing also works — e.g. keep long host lists in `config.json` and
+override just `--auth-key` from a secret manager at startup.
+
 ### 4. Trust the CA
 
 On first run gorelay creates `./ca/ca.crt` in the working directory. You
@@ -152,20 +181,27 @@ fetch it directly.
 
 ## Flag reference
 
-| Flag | Default | Notes |
-|---|---|---|
-| `--auth-key` | required | shared secret across `code.gs` AUTH_KEY, `worker.js` PSK, and gorelay |
-| `--script-id` | required | Apps Script Deployment ID — repeat for load balancing |
-| `--http` | `0.0.0.0:8080` | HTTP CONNECT listener |
-| `--socks` | *(off)* | SOCKS5 listener; e.g. `0.0.0.0:1080` to enable |
-| `--google-ip` | `216.239.38.120` | Google frontend IP to dial |
-| `--front` | `www.google.com` | TLS SNI to present |
-| `--log` | `info` | `debug` / `info` / `warn` / `error` |
-| `--h2-conns` | `1` | parallel HTTP/2 connections to Apps Script |
-| `--worker-url` | — | Cloudflare Worker URL (unlocks the next three flags) |
-| `--http-tunnel-hosts` | — | comma-separated host suffixes routed through Worker (HTTP) |
-| `--tcp-tunnel-hosts` | — | comma-separated IPs / CIDR / suffixes routed through Worker (raw TCP) |
-| `--bypass-ss` | off | bypass YouTube SafeSearch |
+Every flag can also be set via the corresponding JSON key in the
+config file. Flags win when both are present.
+
+| Flag | Config key | Default | Notes |
+|---|---|---|---|
+| `--config` | — | `config.json` | JSON config path; the default path is optional, but an explicitly passed path must exist and parse |
+| `--auth-key` | `auth_key` | — | shared secret across `code.gs` AUTH_KEY, `worker.js` PSK, and gorelay |
+| `--script-id` | `script_ids` | — | Apps Script Deployment ID — repeat the flag, or use an array in config |
+| `--http` | `http` | `0.0.0.0:8080` | HTTP CONNECT listen address |
+| `--socks` | `socks` | *(off)* | SOCKS5 listen address; e.g. `0.0.0.0:1080` to enable |
+| `--google-ip` | `google_ip` | `216.239.38.120` | Google frontend IP to dial |
+| `--front-domain` | `front_domain` | `www.google.com` | TLS SNI to present |
+| `--log-level` | `log_level` | `info` | `debug` / `info` / `warn` / `error` |
+| `--h2-conns` | `h2_conns` | `1` | parallel HTTP/2 connections to Apps Script |
+| `--worker-url` | `worker_url` | — | Cloudflare Worker URL (unlocks the next three) |
+| `--http-tunnel-hosts` | `http_tunnel_hosts` | — | comma-separated host suffixes routed through Worker (HTTP) |
+| `--tcp-tunnel-hosts` | `tcp_tunnel_hosts` | — | comma-separated IPs / CIDR / suffixes routed through Worker (raw TCP) |
+| `--bypass-ss` | `bypass_ss` | off | bypass YouTube SafeSearch |
+
+`--auth-key` and at least one `--script-id` are required, but either
+can be supplied entirely from the config file.
 
 ## Troubleshooting
 
