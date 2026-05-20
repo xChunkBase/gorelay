@@ -3,12 +3,16 @@ package main
 import (
 	"context"
 	"errors"
+	"fmt"
+	"log/slog"
 	"net"
+	"net/netip"
+	"os"
 )
 
 type tunDevice interface {
-	Read(p []byte) (int, error)
-	Write(p []byte) (int, error)
+	File() *os.File
+	MTU() int
 	Name() string
 	Close() error
 }
@@ -17,8 +21,32 @@ type restoreFn func() error
 
 type tunnelDispatch func(ctx context.Context, c net.Conn, host string, port int)
 
+type tunnelFlowFn func(conn net.Conn, dstIP netip.Addr, port uint16)
+
 var errTunnelNotImpl = errors.New("tunnel mode is not implemented yet on this build")
 
 func runTunnel(ctx context.Context, cfg *Config, dispatch tunnelDispatch) error {
-	return errTunnelNotImpl
+	prefix, err := netip.ParsePrefix(cfg.TunnelIP)
+	if err != nil {
+		return fmt.Errorf("invalid tunnel_ip %q: %w", cfg.TunnelIP, err)
+	}
+
+	tun, restore, err := openTUN(cfg.TunnelName, prefix)
+	if err != nil {
+		return err
+	}
+	defer func() {
+		if rerr := restore(); rerr != nil {
+			slog.Warn("tunnel restore failed", "err", rerr)
+		}
+	}()
+
+	slog.Info("tunnel up", "iface", tun.Name(), "ip", prefix)
+
+	onFlow := func(conn net.Conn, dstIP netip.Addr, port uint16) {
+		slog.Info("tunnel flow", "dst", dstIP, "port", port)
+		conn.Close()
+	}
+
+	return runNetstack(ctx, tun.File(), tun.MTU(), onFlow)
 }
