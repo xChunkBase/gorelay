@@ -27,6 +27,10 @@ type Config struct {
 	TCPTunnelHosts  string `json:"tcp_tunnel_hosts"`
 	HTTPTunnelHosts string `json:"http_tunnel_hosts"`
 	BypassSS        bool   `json:"bypass_ss"`
+
+	Tunnel     bool   `json:"tunnel"`
+	TunnelIP   string `json:"tunnel_ip"`
+	TunnelName string `json:"tunnel_name"`
 }
 
 const (
@@ -93,6 +97,7 @@ func parseFlags() *Config {
 		FrontDomain: "www.google.com",
 		LogLevel:    "info",
 		H2Conns:     1,
+		TunnelIP:    "198.18.0.1/15",
 	}
 
 	var (
@@ -108,6 +113,9 @@ func parseFlags() *Config {
 		tcpTunnelHosts  string
 		httpTunnelHosts string
 		bypassSS        bool
+		tunnel          bool
+		tunnelIP        string
+		tunnelName      string
 		scriptIDs       []string
 	)
 
@@ -123,6 +131,9 @@ func parseFlags() *Config {
 	flag.StringVar(&tcpTunnelHosts, "tcp-tunnel-hosts", "", "TCP-tunneled hosts (IPs, CIDR, suffixes)")
 	flag.StringVar(&httpTunnelHosts, "http-tunnel-hosts", "", "HTTP-tunneled host suffixes")
 	flag.BoolVar(&bypassSS, "bypass-ss", false, "bypass Google SafeSearch")
+	flag.BoolVar(&tunnel, "tunnel", false, "device-wide TUN tunnel (requires root/admin)")
+	flag.StringVar(&tunnelIP, "tunnel-ip", cfg.TunnelIP, "TUN device IP/prefix")
+	flag.StringVar(&tunnelName, "tunnel-name", "", "TUN device name (auto if empty)")
 
 	flag.Func("script-id", "Apps Script Deployment ID, repeat for load balancing",
 		func(v string) error {
@@ -189,6 +200,15 @@ func parseFlags() *Config {
 	}
 	if set["bypass-ss"] {
 		cfg.BypassSS = bypassSS
+	}
+	if set["tunnel"] {
+		cfg.Tunnel = tunnel
+	}
+	if set["tunnel-ip"] {
+		cfg.TunnelIP = tunnelIP
+	}
+	if set["tunnel-name"] {
+		cfg.TunnelName = tunnelName
 	}
 	if len(scriptIDs) > 0 {
 		cfg.ScriptIDs = scriptIDs

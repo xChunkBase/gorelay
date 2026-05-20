@@ -81,6 +81,15 @@ func (p *proxy) Run(ctx context.Context) error {
 			p.acceptLoop(ctx, socksLn, p.handleSOCKS5)
 		}()
 	}
+	if p.cfg.Tunnel {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			if err := runTunnel(ctx, p.cfg, p.dispatchTunnel); err != nil {
+				slog.Error("tunnel stopped", "err", err)
+			}
+		}()
+	}
 	wg.Wait()
 	return nil
 }
