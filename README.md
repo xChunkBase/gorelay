@@ -190,7 +190,7 @@ config file. Flags win when both are present.
 | `--auth-key` | `auth_key` | — | shared secret across `code.gs` AUTH_KEY, `worker.js` PSK, and gorelay |
 | `--script-id` | `script_ids` | — | Apps Script Deployment ID — repeat the flag, or use an array in config |
 | `--http` | `http` | `0.0.0.0:8080` | HTTP CONNECT listen address |
-| `--socks` | `socks` | *(off)* | SOCKS5 listen address; e.g. `0.0.0.0:1080` to enable |
+| `--socks` | `socks` | *(off)* | SOCKS5 listen address; e.g. `0.0.0.0:1080` to enable. Best-effort fallback — see [SOCKS5 caveats](#socks5-caveats) |
 | `--google-ip` | `google_ip` | `216.239.38.120` | Google frontend IP to dial |
 | `--front-domain` | `front_domain` | `www.google.com` | TLS SNI to present |
 | `--log-level` | `log_level` | `info` | `debug` / `info` / `warn` / `error` |
@@ -202,6 +202,27 @@ config file. Flags win when both are present.
 
 `--auth-key` and at least one `--script-id` are required, but either
 can be supplied entirely from the config file.
+
+## SOCKS5 caveats
+
+The HTTP listener is the canonical interface. SOCKS5 is here as a
+fallback for apps that can't be configured for HTTP proxy. It can't
+access every gorelay route, so prefer HTTP if your app supports it.
+
+- **`relay` and `http-tunnel` modes are unreachable via SOCKS5.** Those
+  modes parse the destination's HTTP request and forward it through
+  Apps Script — they need request bytes, not opaque TCP. SOCKS5 only
+  carries TCP, so SOCKS5 traffic is limited to `tcp-tunnel`, `direct`,
+  `direct-ip`, and `sni-rewrite`. Hosts that otherwise rely on `relay`
+  or `http-tunnel` should be added to `--tcp-tunnel-hosts` so the
+  SOCKS5 path can reach them.
+
+- **Use remote DNS in your SOCKS5 client.** gorelay routes by hostname.
+  SOCKS5 clients can either send the hostname (atypDomain) or
+  pre-resolve it locally (atypIPv4). When they pre-resolve, the
+  hostname is gone by the time gorelay sees the connection and routing
+  falls back to `direct-ip`, which usually means "doesn't work behind
+  censorship."
 
 ## Troubleshooting
 
