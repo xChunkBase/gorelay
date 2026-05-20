@@ -91,7 +91,9 @@ func (p *proxy) handleSOCKS5(ctx context.Context, c net.Conn) {
 	_ = c.SetReadDeadline(time.Now().Add(30 * time.Second))
 	host, port, err := socks5Negotiate(c)
 	if err != nil {
-		slog.Debug("socks5 negotiate failed", "err", err)
+		if !errors.Is(err, errSocks5Refused) {
+			slog.Debug("socks5 negotiate failed", "err", err)
+		}
 		return
 	}
 	_ = c.SetReadDeadline(time.Time{})
@@ -317,4 +319,3 @@ func logLANHints(httpAddr net.Addr, socksLn net.Listener) {
 		slog.Info("reach the proxy from a LAN device", args...)
 	}
 }
-

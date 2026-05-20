@@ -4,8 +4,11 @@ import (
 	"encoding/binary"
 	"errors"
 	"io"
+	"log/slog"
 	"net"
 )
+
+var errSocks5Refused = errors.New("socks5 negotiation refused")
 
 const (
 	socks5Version = 0x05
@@ -51,8 +54,9 @@ func socks5Negotiate(c net.Conn) (host string, port int, err error) {
 		return "", 0, errors.New("bad version on request")
 	}
 	if req[1] != socks5Connect {
+		slog.Debug("ignoring SOCKS5 non-CONNECT command", "cmd", req[1])
 		_, _ = c.Write([]byte{socks5Version, 0x07, 0, atypIPv4, 0, 0, 0, 0, 0, 0})
-		return "", 0, errors.New("only CONNECT supported")
+		return "", 0, errSocks5Refused
 	}
 	switch req[3] {
 	case atypIPv4:
@@ -76,10 +80,17 @@ func socks5Negotiate(c net.Conn) (host string, port int, err error) {
 		if _, err := io.ReadFull(c, b[:]); err != nil {
 			return "", 0, err
 		}
-		host = net.IP(b[:]).String()
-	default:
+		var pb [2]byte
+		_, _ = io.ReadFull(c, pb[:])
+		ipv6Host := net.IP(b[:]).String()
+		ipv6Port := int(binary.BigEndian.Uint16(pb[:]))
+		slog.Debug("ignoring IPv6 CONNECT", "host", ipv6Host, "port", ipv6Port)
 		_, _ = c.Write([]byte{socks5Version, 0x08, 0, atypIPv4, 0, 0, 0, 0, 0, 0})
-		return "", 0, errors.New("unknown atyp")
+		return "", 0, errSocks5Refused
+	default:
+		slog.Debug("ignoring SOCKS5 unknown atyp", "atyp", req[3])
+		_, _ = c.Write([]byte{socks5Version, 0x08, 0, atypIPv4, 0, 0, 0, 0, 0, 0})
+		return "", 0, errSocks5Refused
 	}
 	var pb [2]byte
 	if _, err := io.ReadFull(c, pb[:]); err != nil {
