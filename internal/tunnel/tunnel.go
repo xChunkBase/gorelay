@@ -70,7 +70,7 @@ func Run(ctx context.Context, cfg *config.Config, dispatch DispatchFunc) error {
 			downstream = &sniff.PeekedConn{Conn: conn, Peeked: buf[:n]}
 		}
 
-		slog.Info("tunnel flow", "dst", dstIP, "port", port, "host", host, "proto", proto)
+		slog.Debug("tunnel flow", "dst", dstIP, "port", port, "host", host, "proto", proto)
 		dispatch(ctx, downstream, host, int(port))
 	}
 

@@ -205,7 +205,6 @@ func (p *Proxy) dispatchTunnel(ctx context.Context, c net.Conn,
 			slog.Debug("ignoring IPv6 CONNECT", "host", host, "port", port)
 			return
 		}
-		slog.Info("tunnel", "host", host, "port", port, "mode", "direct-ip")
 		upstream, derr := outbound.Dial("tcp4",
 			net.JoinHostPort(host, strconv.Itoa(port)), ipLiteralDialTimeout)
 		if derr != nil {
@@ -232,15 +231,6 @@ func (p *Proxy) dispatchTunnel(ctx context.Context, c net.Conn,
 		mode == route.ModeRelay && !httpTunnel &&
 		!p.relayHosts.MatchesHost(host)
 
-	modeStr := mode.String()
-	if httpTunnel {
-		modeStr = "http-tunnel"
-	}
-	if passthrough {
-		modeStr = "passthrough"
-	}
-	slog.Info("tunnel", "host", host, "port", port, "mode", modeStr)
-
 	if passthrough {
 		upstream, derr := outbound.Dial("tcp",
 			net.JoinHostPort(host, strconv.Itoa(port)), dialTimeout)
@@ -257,6 +247,12 @@ func (p *Proxy) dispatchTunnel(ctx context.Context, c net.Conn,
 		}
 		return
 	}
+
+	modeStr := mode.String()
+	if httpTunnel {
+		modeStr = "http-tunnel"
+	}
+	slog.Info("tunnel", "host", host, "port", port, "mode", modeStr)
 
 	var err error
 	switch mode {
