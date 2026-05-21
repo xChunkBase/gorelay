@@ -8,7 +8,6 @@ import (
 	"net/netip"
 	"sync"
 	"syscall"
-	"unsafe"
 
 	"golang.org/x/sys/windows"
 
@@ -37,10 +36,10 @@ func (t *windowsTUN) Close() error {
 
 func (t *windowsTUN) ReadPacket(buf []byte) (int, error) {
 	for {
-		pkt, ptr, lastErr := t.session.ReceivePacket()
+		pkt, lastErr := t.session.ReceivePacket()
 		if pkt != nil {
 			n := copy(buf, pkt)
-			t.session.ReleaseReceivePacket(ptr)
+			t.session.ReleaseReceivePacket(pkt)
 			return n, nil
 		}
 		if errno, ok := lastErr.(syscall.Errno); ok && errno == windows.ERROR_HANDLE_EOF {
@@ -53,13 +52,12 @@ func (t *windowsTUN) ReadPacket(buf []byte) (int, error) {
 }
 
 func (t *windowsTUN) WritePacket(buf []byte) (int, error) {
-	_, ptr, err := t.session.AllocateSendPacket(uint32(len(buf)))
+	pkt, err := t.session.AllocateSendPacket(uint32(len(buf)))
 	if err != nil {
 		return 0, err
 	}
-	dst := unsafe.Slice((*byte)(unsafe.Pointer(ptr)), len(buf))
-	copy(dst, buf)
-	t.session.SendPacket(ptr)
+	copy(pkt, buf)
+	t.session.SendPacket(pkt)
 	return len(buf), nil
 }
 

@@ -76,27 +76,33 @@ func (s *wintunSession) End() {
 	_, _, _ = procWintunEndSession.Call(s.handle)
 }
 
-func (s *wintunSession) ReceivePacket() (data []byte, packet uintptr, err error) {
+func (s *wintunSession) ReceivePacket() ([]byte, error) {
 	var size uint32
 	pkt, _, callErr := procWintunReceivePacket.Call(s.handle, uintptr(unsafe.Pointer(&size)))
 	if pkt == 0 {
-		return nil, 0, callErr
+		return nil, callErr
 	}
-	return unsafe.Slice((*byte)(unsafe.Pointer(pkt)), size), pkt, nil
+	return unsafe.Slice((*byte)(unsafe.Pointer(pkt)), size), nil
 }
 
-func (s *wintunSession) ReleaseReceivePacket(packet uintptr) {
-	_, _, _ = procWintunReleaseReceivePacket.Call(s.handle, packet)
+func (s *wintunSession) ReleaseReceivePacket(packet []byte) {
+	if len(packet) == 0 {
+		return
+	}
+	_, _, _ = procWintunReleaseReceivePacket.Call(s.handle, uintptr(unsafe.Pointer(&packet[0])))
 }
 
-func (s *wintunSession) AllocateSendPacket(size uint32) (data []byte, packet uintptr, err error) {
+func (s *wintunSession) AllocateSendPacket(size uint32) ([]byte, error) {
 	pkt, _, callErr := procWintunAllocateSendPacket.Call(s.handle, uintptr(size))
 	if pkt == 0 {
-		return nil, 0, callErr
+		return nil, callErr
 	}
-	return unsafe.Slice((*byte)(unsafe.Pointer(pkt)), size), pkt, nil
+	return unsafe.Slice((*byte)(unsafe.Pointer(pkt)), size), nil
 }
 
-func (s *wintunSession) SendPacket(packet uintptr) {
-	_, _, _ = procWintunSendPacket.Call(s.handle, packet)
+func (s *wintunSession) SendPacket(packet []byte) {
+	if len(packet) == 0 {
+		return
+	}
+	_, _, _ = procWintunSendPacket.Call(s.handle, uintptr(unsafe.Pointer(&packet[0])))
 }
