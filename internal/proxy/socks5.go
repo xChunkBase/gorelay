@@ -6,6 +6,7 @@ import (
 	"io"
 	"log/slog"
 	"net"
+	"slices"
 )
 
 var errSocks5Refused = errors.New("socks5 negotiation refused")
@@ -31,14 +32,7 @@ func socks5Negotiate(c net.Conn) (host string, port int, err error) {
 	if _, err := io.ReadFull(c, methods); err != nil {
 		return "", 0, err
 	}
-	noAuth := false
-	for _, m := range methods {
-		if m == socks5NoAuth {
-			noAuth = true
-			break
-		}
-	}
-	if !noAuth {
+	if !slices.Contains(methods, byte(socks5NoAuth)) {
 		_, _ = c.Write([]byte{socks5Version, 0xFF})
 		return "", 0, errors.New("client requires auth (we only support no-auth)")
 	}
