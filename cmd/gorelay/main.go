@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"strings"
 	"syscall"
 )
@@ -31,12 +32,11 @@ type Config struct {
 	Tunnel     bool   `json:"tunnel"`
 	TunnelIP   string `json:"tunnel_ip"`
 	TunnelName string `json:"tunnel_name"`
+
+	WorkingDir string `json:"working_dir"`
 }
 
-const (
-	caDir             = "./ca"
-	defaultConfigPath = "config.json"
-)
+const defaultConfigPath = "config.json"
 
 func main() {
 	cfg := parseFlags()
@@ -68,6 +68,12 @@ func main() {
 		}
 	}
 
+	if err := os.MkdirAll(cfg.WorkingDir, 0o755); err != nil {
+		slog.Error("create working dir", "dir", cfg.WorkingDir, "err", err)
+		os.Exit(1)
+	}
+
+	caDir := filepath.Join(cfg.WorkingDir, "ca")
 	ca, err := loadOrCreateCA(caDir)
 	if err != nil {
 		slog.Error("CA setup failed", "err", err)
@@ -98,6 +104,7 @@ func parseFlags() *Config {
 		LogLevel:    "info",
 		H2Conns:     1,
 		TunnelIP:    "198.18.0.1/15",
+		WorkingDir:  defaultWorkingDir(),
 	}
 
 	var (
@@ -116,6 +123,7 @@ func parseFlags() *Config {
 		tunnel          bool
 		tunnelIP        string
 		tunnelName      string
+		workingDir      string
 		scriptIDs       []string
 	)
 
@@ -134,6 +142,7 @@ func parseFlags() *Config {
 	flag.BoolVar(&tunnel, "tunnel", false, "device-wide TUN tunnel (requires root/admin)")
 	flag.StringVar(&tunnelIP, "tunnel-ip", cfg.TunnelIP, "TUN device IP/prefix")
 	flag.StringVar(&tunnelName, "tunnel-name", "", "TUN device name (auto if empty)")
+	flag.StringVar(&workingDir, "working-dir", cfg.WorkingDir, "directory for CA, state, and other gorelay artifacts")
 
 	flag.Func("script-id", "Apps Script Deployment ID, repeat for load balancing",
 		func(v string) error {
@@ -210,11 +219,41 @@ func parseFlags() *Config {
 	if set["tunnel-name"] {
 		cfg.TunnelName = tunnelName
 	}
+	if set["working-dir"] {
+		cfg.WorkingDir = workingDir
+	}
 	if len(scriptIDs) > 0 {
 		cfg.ScriptIDs = scriptIDs
 	}
 
+	cfg.WorkingDir = expandHome(cfg.WorkingDir)
+
 	return cfg
+}
+
+func defaultWorkingDir() string {
+	home, err := os.UserHomeDir()
+	if err != nil || home == "" {
+		return ".gorelay"
+	}
+	return filepath.Join(home, ".gorelay")
+}
+
+func expandHome(p string) string {
+	if p == "" || !strings.HasPrefix(p, "~") {
+		return p
+	}
+	if p != "~" && !strings.HasPrefix(p, "~/") && !strings.HasPrefix(p, `~\`) {
+		return p
+	}
+	home, err := os.UserHomeDir()
+	if err != nil || home == "" {
+		return p
+	}
+	if p == "~" {
+		return home
+	}
+	return filepath.Join(home, p[2:])
 }
 
 func normalizeWorkerURL(u string) string {

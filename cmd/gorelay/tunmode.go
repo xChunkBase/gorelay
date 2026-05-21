@@ -32,7 +32,7 @@ func runTunnel(ctx context.Context, cfg *Config, dispatch tunnelDispatch) error 
 		return fmt.Errorf("invalid tunnel_ip %q: %w", cfg.TunnelIP, err)
 	}
 
-	tun, restore, err := openTUN(cfg.TunnelName, prefix)
+	tun, restore, err := openTUN(cfg.TunnelName, prefix, cfg.WorkingDir)
 	if err != nil {
 		return err
 	}

@@ -36,12 +36,26 @@ func (t *linuxTUN) MTU() int       { return t.mtu }
 func (t *linuxTUN) Name() string   { return t.name }
 func (t *linuxTUN) Close() error   { return t.file.Close() }
 
-func openTUN(name string, ip netip.Prefix) (tunDevice, restoreFn, error) {
+func openTUN(name string, ip netip.Prefix, workingDir string) (tunDevice, restoreFn, error) {
 	if name == "" {
 		name = "gorelay0"
 	}
 	if len(name) >= unix.IFNAMSIZ {
 		return nil, nil, fmt.Errorf("interface name too long: %q", name)
+	}
+
+	if prev, err := readTunnelState(workingDir); err != nil {
+		slog.Warn("invalid tunnel state file, removing", "err", err)
+		_ = deleteTunnelState(workingDir)
+	} else if prev != nil {
+		if processAlive(prev.PID) && prev.PID != os.Getpid() {
+			return nil, nil, fmt.Errorf("another gorelay --tunnel is running (pid %d)", prev.PID)
+		}
+		slog.Info("recovering from previous crashed tunnel run",
+			"prev_pid", prev.PID, "tun", prev.TUNName,
+			"bypass_count", len(prev.BypassIPs))
+		performStateCleanup(prev)
+		_ = deleteTunnelState(workingDir)
 	}
 
 	origIface, origGateway, origIfindex, err := defaultRoute()
@@ -128,6 +142,19 @@ func openTUN(name string, ip netip.Prefix) (tunDevice, restoreFn, error) {
 
 	setBypassInterface(origIface)
 
+	bypassIPStrs := make([]string, 0, len(installedBypass))
+	for _, ip := range installedBypass {
+		bypassIPStrs = append(bypassIPStrs, ip.String())
+	}
+	if err := writeTunnelState(workingDir, tunnelState{
+		PID:       os.Getpid(),
+		TUNName:   actualName,
+		OrigIface: origIface,
+		BypassIPs: bypassIPStrs,
+	}); err != nil {
+		slog.Warn("write tunnel state", "err", err)
+	}
+
 	slog.Info("tunnel installed",
 		"tun", actualName,
 		"tun_ip", ip,
@@ -150,7 +177,9 @@ func openTUN(name string, ip netip.Prefix) (tunDevice, restoreFn, error) {
 			unix.Close(rnl)
 		}
 
-		return f.Close()
+		closeErr := f.Close()
+		_ = deleteTunnelState(workingDir)
+		return closeErr
 	}
 	return t, restore, nil
 }

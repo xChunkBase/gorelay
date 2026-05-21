@@ -187,13 +187,35 @@ func netlinkDelHostRoute(fd int, dst netip.Addr, ifindex int, seq uint32) error 
 	return netlinkRequest(fd, msg, seq)
 }
 
+var tunnelInterfacePrefixes = []string{
+	"tun", "tap", "utun",
+	"wg",
+	"gorelay",
+	"nordlynx", "proton", "mullvad",
+	"ipsec", "gre", "sit", "ip6tnl",
+}
+
+func isTunnelInterface(name string) bool {
+	for _, p := range tunnelInterfacePrefixes {
+		if strings.HasPrefix(name, p) {
+			return true
+		}
+	}
+	return false
+}
+
 func defaultRoute() (iface string, gateway netip.Addr, ifindex int, err error) {
 	data, ferr := os.ReadFile("/proc/net/route")
 	if ferr != nil {
 		return "", netip.Addr{}, 0, fmt.Errorf("read /proc/net/route: %w", ferr)
 	}
-	lines := strings.Split(string(data), "\n")
-	for i, line := range lines {
+
+	var bestIface string
+	var bestGateway netip.Addr
+	var bestMetric uint32
+	found := false
+
+	for i, line := range strings.Split(string(data), "\n") {
 		if i == 0 {
 			continue
 		}
@@ -208,33 +230,51 @@ func defaultRoute() (iface string, gateway netip.Addr, ifindex int, err error) {
 		if flags&0x1 == 0 {
 			continue
 		}
-		if strings.HasPrefix(fields[0], "gorelay") {
+
+		metric64, _ := strconv.ParseUint(fields[6], 10, 32)
+		metric := uint32(metric64)
+		if found && metric >= bestMetric {
 			continue
 		}
 
-		iface = fields[0]
-
-		gwHex := fields[2]
-		if len(gwHex) == 8 {
-			var gw [4]byte
+		var gw netip.Addr
+		if gwHex := fields[2]; len(gwHex) == 8 {
+			var gwb [4]byte
+			ok := true
 			for j := 0; j < 4; j++ {
 				b, perr := strconv.ParseUint(gwHex[j*2:j*2+2], 16, 8)
 				if perr != nil {
-					gw = [4]byte{}
+					ok = false
 					break
 				}
-				gw[3-j] = byte(b)
+				gwb[3-j] = byte(b)
 			}
-			gateway, _ = netip.AddrFromSlice(gw[:])
+			if ok {
+				gw, _ = netip.AddrFromSlice(gwb[:])
+			}
 		}
 
-		ifindex, err = ifIndexByName(iface)
-		if err != nil {
-			return "", netip.Addr{}, 0, err
-		}
-		return iface, gateway, ifindex, nil
+		bestIface = fields[0]
+		bestGateway = gw
+		bestMetric = metric
+		found = true
 	}
-	return "", netip.Addr{}, 0, errors.New("no default route found in /proc/net/route")
+
+	if !found {
+		return "", netip.Addr{}, 0, errors.New("no default route found in /proc/net/route")
+	}
+
+	if isTunnelInterface(bestIface) {
+		return "", netip.Addr{}, 0, fmt.Errorf(
+			"default route is via tunnel interface %q (another VPN or tunnel — e.g. sing-box, WireGuard, OpenVPN, NordVPN — appears to be active). Stop it before starting gorelay --tunnel",
+			bestIface)
+	}
+
+	ifindex, err = ifIndexByName(bestIface)
+	if err != nil {
+		return "", netip.Addr{}, 0, err
+	}
+	return bestIface, bestGateway, ifindex, nil
 }
 
 func dnsServers(gateway netip.Addr) []netip.Addr {

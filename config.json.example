@@ -13,5 +13,6 @@
     "bypass_ss": false,
     "tunnel": false,
     "tunnel_ip": "198.18.0.1/15",
-    "tunnel_name": ""
+    "tunnel_name": "",
+    "working_dir": "~/.gorelay"
 }
