@@ -5,11 +5,14 @@ package outbound
 import (
 	"math/bits"
 	"net"
+	"net/netip"
 	"sync/atomic"
 	"syscall"
 
 	"golang.org/x/sys/windows"
 )
+
+func SetBypassRouter(f func(netip.Addr) error) {}
 
 const ipUnicastIF = 31
 

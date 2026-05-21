@@ -96,6 +96,9 @@ func openTUN(name string, ip netip.Prefix, workingDir string) (tunDevice, restor
 
 	outbound.SetBypassInterface(origIface)
 
+	dynamic := newDynamicBypass(origGateway)
+	outbound.SetBypassRouter(dynamic.Ensure)
+
 	persistTunnelInstalled(workingDir, tunName, origIface, ip,
 		installedBypass, len(dnsList), len(hostsList))
 
@@ -103,6 +106,7 @@ func openTUN(name string, ip netip.Prefix, workingDir string) (tunDevice, restor
 
 	restore := func() error {
 		outbound.ClearBypassInterface()
+		dynamic.Cleanup()
 		for i, target := range installedBypass {
 			_ = bsdDelHostRoute(target, 20000+i)
 		}

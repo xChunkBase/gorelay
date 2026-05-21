@@ -4,6 +4,7 @@ package outbound
 
 import (
 	"net"
+	"net/netip"
 	"sync/atomic"
 	"syscall"
 
@@ -19,6 +20,8 @@ func SetBypassInterface(name string) {
 func ClearBypassInterface() {
 	bypassInterface.Store(nil)
 }
+
+func SetBypassRouter(f func(netip.Addr) error) {}
 
 func ApplyBypassControl(d *net.Dialer) {
 	d.Control = func(network, address string, c syscall.RawConn) error {

@@ -222,16 +222,10 @@ func (p *Proxy) dispatchTunnel(ctx context.Context, c net.Conn,
 		upstream, derr := outbound.Dial("tcp4",
 			net.JoinHostPort(host, strconv.Itoa(port)), ipLiteralDialTimeout)
 		if derr != nil {
-			slog.Debug("tunnel ended with error",
-				"host", host, "mode", "direct-ip", "err", derr)
 			return
 		}
-		err := splice(c, upstream)
+		_ = splice(c, upstream)
 		upstream.Close()
-		if err != nil && !isClosedConnErr(err) {
-			slog.Debug("tunnel ended with error",
-				"host", host, "mode", "direct-ip", "err", err)
-		}
 		return
 	}
 
@@ -249,16 +243,10 @@ func (p *Proxy) dispatchTunnel(ctx context.Context, c net.Conn,
 		upstream, derr := outbound.Dial("tcp",
 			net.JoinHostPort(host, strconv.Itoa(port)), dialTimeout)
 		if derr != nil {
-			slog.Debug("tunnel ended with error",
-				"host", host, "mode", "passthrough", "err", derr)
 			return
 		}
-		err := splice(c, upstream)
+		_ = splice(c, upstream)
 		upstream.Close()
-		if err != nil && !isClosedConnErr(err) {
-			slog.Debug("tunnel ended with error",
-				"host", host, "mode", "passthrough", "err", err)
-		}
 		return
 	}
 

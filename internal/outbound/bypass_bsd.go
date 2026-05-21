@@ -4,6 +4,7 @@ package outbound
 
 import (
 	"net"
+	"net/netip"
 	"sync/atomic"
 	"syscall"
 
@@ -13,6 +14,10 @@ import (
 const ipBoundIF = 25
 
 var bypassIfindex atomic.Int32
+
+type bypassRouterFn func(netip.Addr) error
+
+var bypassRouter atomic.Pointer[bypassRouterFn]
 
 func SetBypassInterface(name string) {
 	if name == "" {
@@ -29,6 +34,16 @@ func SetBypassInterface(name string) {
 
 func ClearBypassInterface() {
 	bypassIfindex.Store(0)
+	bypassRouter.Store(nil)
+}
+
+func SetBypassRouter(f func(netip.Addr) error) {
+	if f == nil {
+		bypassRouter.Store(nil)
+		return
+	}
+	ff := bypassRouterFn(f)
+	bypassRouter.Store(&ff)
 }
 
 func ApplyBypassControl(d *net.Dialer) {
@@ -36,6 +51,13 @@ func ApplyBypassControl(d *net.Dialer) {
 		idx := bypassIfindex.Load()
 		if idx == 0 {
 			return nil
+		}
+		if router := bypassRouter.Load(); router != nil {
+			if host, _, err := net.SplitHostPort(address); err == nil {
+				if addr, perr := netip.ParseAddr(host); perr == nil && addr.Is4() {
+					_ = (*router)(addr)
+				}
+			}
 		}
 		var setErr error
 		if err := c.Control(func(fd uintptr) {

@@ -52,17 +52,12 @@ func Run(ctx context.Context, cfg *config.Config, dispatch DispatchFunc) error {
 		n, _ := conn.Read(buf)
 		conn.SetReadDeadline(time.Time{})
 
-		host, proto, ok := "", "", false
+		host, ok := "", false
 		if n > 0 {
-			host, proto, ok = sniff.Hostname(buf[:n])
+			host, _, ok = sniff.Hostname(buf[:n])
 		}
 		if !ok {
 			host = dstIP.String()
-			if n == 0 {
-				proto = "no-data"
-			} else {
-				proto = "raw"
-			}
 		}
 
 		var downstream net.Conn = conn
@@ -70,7 +65,6 @@ func Run(ctx context.Context, cfg *config.Config, dispatch DispatchFunc) error {
 			downstream = &sniff.PeekedConn{Conn: conn, Peeked: buf[:n]}
 		}
 
-		slog.Debug("tunnel flow", "dst", dstIP, "port", port, "host", host, "proto", proto)
 		dispatch(ctx, downstream, host, int(port))
 	}
 

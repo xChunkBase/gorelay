@@ -37,6 +37,11 @@ func main() {
 			"--tcp-tunnel-hosts, --http-tunnel-hosts, and --bypass-ss all require --worker-url.")
 		os.Exit(2)
 	}
+	if cfg.RelayHosts != "" && !cfg.Passthrough {
+		fmt.Fprintln(os.Stderr,
+			"--relay-tunnel-hosts only takes effect with --passthrough (without it, every unmatched host already goes through the relay).")
+		os.Exit(2)
+	}
 
 	if cfg.BypassSS {
 		if cfg.HTTPTunnelHosts == "" {

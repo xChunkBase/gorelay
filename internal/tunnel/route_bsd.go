@@ -8,12 +8,53 @@ import (
 	"net"
 	"net/netip"
 	"os"
+	"sync"
+	"sync/atomic"
 
 	xroute "golang.org/x/net/route"
 	"golang.org/x/sys/unix"
 
 	"gorelay/internal/route"
 )
+
+type dynamicBypass struct {
+	mu      sync.Mutex
+	routes  map[netip.Addr]struct{}
+	gateway netip.Addr
+	seq     atomic.Int32
+}
+
+func newDynamicBypass(gateway netip.Addr) *dynamicBypass {
+	d := &dynamicBypass{
+		routes:  map[netip.Addr]struct{}{},
+		gateway: gateway,
+	}
+	d.seq.Store(100000)
+	return d
+}
+
+func (d *dynamicBypass) Ensure(dst netip.Addr) error {
+	if !dst.Is4() || !dst.IsValid() || dst.IsLoopback() || dst.IsMulticast() {
+		return nil
+	}
+	d.mu.Lock()
+	if _, ok := d.routes[dst]; ok {
+		d.mu.Unlock()
+		return nil
+	}
+	d.routes[dst] = struct{}{}
+	d.mu.Unlock()
+	return bsdAddHostRoute(dst, d.gateway, int(d.seq.Add(1)))
+}
+
+func (d *dynamicBypass) Cleanup() {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	for dst := range d.routes {
+		_ = bsdDelHostRoute(dst, int(d.seq.Add(1)))
+	}
+	d.routes = nil
+}
 
 func bsdRouteSocket() (int, error) {
 	fd, err := unix.Socket(unix.AF_ROUTE, unix.SOCK_RAW, 0)
