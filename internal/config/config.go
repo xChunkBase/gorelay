@@ -39,7 +39,6 @@ const defaultConfigPath = "config.json"
 
 func Parse() *Config {
 	cfg := &Config{
-		HTTPListen:  "0.0.0.0:8080",
 		GoogleIP:    "216.239.38.120",
 		FrontDomain: "www.google.com",
 		LogLevel:    "info",
@@ -72,7 +71,7 @@ func Parse() *Config {
 	)
 
 	flag.StringVar(&configPath, "config", defaultConfigPath, "JSON config file path (optional)")
-	flag.StringVar(&httpListen, "http", cfg.HTTPListen, "HTTP CONNECT listen address")
+	flag.StringVar(&httpListen, "http", "", "HTTP CONNECT listen address (default 0.0.0.0:8080 unless --tunnel is set)")
 	flag.StringVar(&socksListen, "socks", "", "SOCKS5 listen address (e.g. 0.0.0.0:1080)")
 	flag.StringVar(&googleIP, "google-ip", cfg.GoogleIP, "Google frontend IP")
 	flag.StringVar(&frontDomain, "front-domain", cfg.FrontDomain, "TLS SNI")
@@ -86,7 +85,7 @@ func Parse() *Config {
 	flag.BoolVar(&tunnel, "tunnel", false, "device-wide TUN tunnel (requires root/admin)")
 	flag.StringVar(&tunnelIP, "tunnel-ip", cfg.TunnelIP, "TUN device IP/prefix")
 	flag.StringVar(&tunnelName, "tunnel-name", "", "TUN device name (auto if empty)")
-	flag.BoolVar(&passthrough, "passthrough", false, "in --tunnel mode, send unmatched hosts directly via original interface (only listed hosts proxy through gorelay)")
+	flag.BoolVar(&passthrough, "passthrough", false, "send unmatched hosts directly without any tunnel processing; only hosts in --tcp-tunnel-hosts, --http-tunnel-hosts, --relay-tunnel-hosts (and built-in sni-rewrite/direct lists) are handled by gorelay")
 	flag.StringVar(&relayHosts, "relay-tunnel-hosts", "", "host suffixes that should go through the relay (extends the built-in default list; only consulted in --passthrough mode)")
 	flag.StringVar(&workingDir, "working-dir", cfg.WorkingDir, "directory for CA, state, and other gorelay artifacts")
 	flag.StringVar(&logFile, "log-file", "", "write logs to this file instead of stderr (~ expands to home)")
@@ -185,6 +184,10 @@ func Parse() *Config {
 	cfg.WorkingDir = ExpandHome(cfg.WorkingDir)
 	cfg.LogFile = ExpandHome(cfg.LogFile)
 	cfg.WorkerURL = NormalizeWorkerURL(cfg.WorkerURL)
+
+	if cfg.HTTPListen == "" && !set["http"] && !cfg.Tunnel {
+		cfg.HTTPListen = "0.0.0.0:8080"
+	}
 
 	return cfg
 }

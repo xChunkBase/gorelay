@@ -55,14 +55,22 @@ func New(cfg *config.Config, authority *ca.CA, r *relay.Client) *Proxy {
 }
 
 func (p *Proxy) Run(ctx context.Context) error {
-	httpLn, err := net.Listen("tcp", p.cfg.HTTPListen)
-	if err != nil {
-		return fmt.Errorf("http listen: %w", err)
+	if p.cfg.HTTPListen == "" && p.cfg.SOCKSListen == "" && !p.cfg.Tunnel {
+		return fmt.Errorf("nothing to run: set --http, --socks, or --tunnel")
 	}
-	defer httpLn.Close()
-	slog.Info("HTTP proxy listening", "addr", httpLn.Addr())
 
-	var socksLn net.Listener
+	var httpLn, socksLn net.Listener
+	var err error
+
+	if p.cfg.HTTPListen != "" {
+		httpLn, err = net.Listen("tcp", p.cfg.HTTPListen)
+		if err != nil {
+			return fmt.Errorf("http listen: %w", err)
+		}
+		defer httpLn.Close()
+		slog.Info("HTTP proxy listening", "addr", httpLn.Addr())
+	}
+
 	if p.cfg.SOCKSListen != "" {
 		socksLn, err = net.Listen("tcp", p.cfg.SOCKSListen)
 		if err != nil {
@@ -72,22 +80,28 @@ func (p *Proxy) Run(ctx context.Context) error {
 		slog.Info("SOCKS5 proxy listening", "addr", socksLn.Addr())
 	}
 
-	logLANHints(httpLn.Addr(), socksLn)
+	if httpLn != nil {
+		logLANHints(httpLn.Addr(), socksLn)
+	}
 
 	go func() {
 		<-ctx.Done()
-		_ = httpLn.Close()
+		if httpLn != nil {
+			_ = httpLn.Close()
+		}
 		if socksLn != nil {
 			_ = socksLn.Close()
 		}
 	}()
 
 	var wg sync.WaitGroup
-	wg.Add(1)
-	go func() {
-		defer wg.Done()
-		p.acceptLoop(ctx, httpLn, p.handleHTTP)
-	}()
+	if httpLn != nil {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			p.acceptLoop(ctx, httpLn, p.handleHTTP)
+		}()
+	}
 	if socksLn != nil {
 		wg.Add(1)
 		go func() {
@@ -227,7 +241,7 @@ func (p *Proxy) dispatchTunnel(ctx context.Context, c net.Conn,
 		mode = route.ModeRelay
 	}
 
-	passthrough := p.cfg.Tunnel && p.cfg.Passthrough &&
+	passthrough := p.cfg.Passthrough &&
 		mode == route.ModeRelay && !httpTunnel &&
 		!p.relayHosts.MatchesHost(host)
 
