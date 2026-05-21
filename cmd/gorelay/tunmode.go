@@ -8,6 +8,7 @@ import (
 	"net"
 	"net/netip"
 	"os"
+	"time"
 )
 
 type tunDevice interface {
@@ -44,8 +45,24 @@ func runTunnel(ctx context.Context, cfg *Config, dispatch tunnelDispatch) error 
 	slog.Info("tunnel up", "iface", tun.Name(), "ip", prefix)
 
 	onFlow := func(conn net.Conn, dstIP netip.Addr, port uint16) {
-		slog.Info("tunnel flow", "dst", dstIP, "port", port)
-		conn.Close()
+		defer conn.Close()
+
+		conn.SetReadDeadline(time.Now().Add(2 * time.Second))
+		buf := make([]byte, 4096)
+		n, _ := conn.Read(buf)
+		conn.SetReadDeadline(time.Time{})
+
+		if n == 0 {
+			slog.Info("tunnel flow", "dst", dstIP, "port", port, "sniff", "no-data")
+			return
+		}
+
+		host, proto, ok := sniffHostname(buf[:n])
+		if !ok {
+			slog.Info("tunnel flow", "dst", dstIP, "port", port, "sniff", "unknown")
+			return
+		}
+		slog.Info("tunnel flow", "dst", dstIP, "port", port, "host", host, "proto", proto)
 	}
 
 	return runNetstack(ctx, tun.File(), tun.MTU(), onFlow)
