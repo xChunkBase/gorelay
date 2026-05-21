@@ -42,6 +42,8 @@ Apps Script can't carry, an optional Cloudflare Worker fills in.
 - HTTP + SOCKS5 listeners
 - CA-free path for tcp-tunnel hosts
 - Cert-pinned app support (Apple Music, banks, …)
+- Device-wide TUN tunneling (Linux, macOS, FreeBSD, Windows, OpenWRT, rooted Android Termux) — no per-app proxy config needed
+- Selective tunneling: only proxy listed domains, let everything else pass through directly
 
 ## Risks and cautions
 
@@ -50,6 +52,7 @@ Apps Script can't carry, an optional Cloudflare Worker fills in.
 - `--bypass-ss` routes around a policy Google enforces on purpose; my own testing was fine, yours might not be — use with care.
 - `--tcp-tunnel-hosts` is the most quota-hungry path; don't dump Telegram in there casually, prefer `--http-tunnel-hosts` for anything that's actually HTTP.
 - Cloudflare Worker free tier is 100k req/day (~5× Apps Script's); still finite, TCP-tunnel polls eat it fast.
+- `--tunnel` mode needs root/admin on every OS and modifies your system's default route + a couple of `/32` bypass routes. gorelay restores them on Ctrl+C and on next-startup recovery from a state file — but a panic or SIGKILL leaves the bypass routes lingering until the next `--tunnel` invocation cleans them up. IPv6 traffic isn't captured (gvisor netstack is IPv4-only); on dual-stack networks this is a real leak vector.
 
 ## Setup
 
@@ -179,6 +182,129 @@ fetch it directly.
 | **Android** | Open `http://<server-ip>:8080/ca.crt` → **Settings → Security → Encryption & credentials → Install a certificate → CA certificate**. Android 7+ requires apps to opt in to user CAs; browsers honor it, many in-app webviews don't. |
 | **Firefox** | Settings → Privacy & Security → Certificates → View Certificates → Authorities → Import. (Firefox uses its own trust store, separate from the OS.) |
 
+## Device-wide tunneling (`--tunnel`)
+
+Pass `--tunnel` and gorelay captures **all** outbound TCP from the
+machine it's running on — no per-app proxy config, no environment
+variables, no system-settings dance. Under the hood it opens a TUN
+interface, runs a userspace TCP/IP stack on it (gvisor's netstack),
+sniffs each new flow for SNI / HTTP Host, and routes the result
+through gorelay's existing engine (relay / sni-rewrite / direct /
+tcp-tunnel / http-tunnel / direct-ip).
+
+Requirements per platform:
+
+| OS | Needs |
+|---|---|
+| **Linux** (desktop, server, OpenWRT, rooted Android Termux) | `sudo` (or root). `kmod-tun` on OpenWRT (`opkg install kmod-tun`). Some Termux setups need `mknod /dev/tun c 10 200` if `/dev/tun` is missing. |
+| **macOS** | `sudo`. |
+| **FreeBSD / pfSense / OPNsense** | `sudo` (or root). |
+| **Windows** | Run elevated (Administrator). Needs `wintun.dll` in the same folder as `gorelay.exe` — pre-bundled in the Windows release zip from <https://github.com/xChunkBase/gorelay/releases>. If you build from source, grab the matching arch's DLL from <https://www.wintun.net/>. |
+
+What gets installed on `--tunnel` startup:
+
+- A TUN interface (`gorelay0` on Linux, auto-assigned `utunN` on macOS,
+  auto-assigned `tunN` on FreeBSD, `gorelay` on Windows).
+- The TUN gets configured with `--tunnel-ip` (default `198.18.0.1/15`
+  — a private range that won't collide with real LANs).
+- A new default route via the TUN at low metric (so the kernel sends
+  outbound traffic into the tunnel).
+- `/32` bypass routes for every DNS server (parsed from
+  `/etc/resolv.conf`, then `/run/systemd/resolve/resolv.conf` if that's
+  loopback-only, plus the original default gateway and `1.1.1.1` as a
+  last-resort fallback) so DNS still works.
+- `/32` bypass routes for every non-loopback IPv4 entry in `/etc/hosts`
+  so LAN entries (`192.168.1.10 nas`) stay reachable on the LAN.
+- The bypass interface gets armed via `SO_BINDTODEVICE` (Linux),
+  `IP_BOUND_IF` (macOS/FreeBSD), or `IP_UNICAST_IF` (Windows) so
+  gorelay's own outbound (to Apps Script / Cloudflare Worker) skips
+  the TUN — without this, gorelay would route its own egress through
+  itself in an infinite loop.
+- A state file at `<working-dir>/state.json` recording what got
+  installed, for crash recovery.
+
+What happens on Ctrl+C: all of the above is reversed in order. State
+file deleted, bypass routes deleted, default route via TUN removed,
+TUN interface destroyed.
+
+What happens on `kill -9` / panic / hard reboot: the TUN goes away on
+process death (the kernel reaps it), so the default route via TUN
+disappears with it. The `/32` bypass routes survive though, until the
+next `--tunnel` startup reads the state file, sees the dead PID, and
+cleans them up before starting fresh. The next startup is automatic.
+
+### Routing modes in `--tunnel`
+
+By default `--tunnel` puts everything through gorelay's standard
+routing. The same flag table that the HTTP proxy uses applies:
+
+| Host match | Mode |
+|---|---|
+| `--tcp-tunnel-hosts` | tcp-tunnel (Worker raw-TCP) |
+| `--http-tunnel-hosts` | http-tunnel (Worker HTTP) |
+| IP literal | direct-ip (skips gorelay, dials directly) |
+| YouTube / ad / analytics suffixes | sni-rewrite (Google-fronted TLS) |
+| Google suffixes (`google.com`, `gstatic.com`, …) | direct |
+| anything else | relay (via Apps Script) |
+
+### Selective tunneling: `--passthrough`
+
+Pass `--passthrough` together with `--tunnel` and the routing changes:
+hosts that would otherwise fall through to `relay` get sent **directly
+via the original interface** instead of through gorelay. Only listed
+hosts go through the proxy. Useful when you want gorelay to unblock
+just a few specific services (YouTube, ChatGPT, etc.) without putting
+your entire device's traffic through Apps Script.
+
+| Host match | Mode in `--passthrough` |
+|---|---|
+| `--tcp-tunnel-hosts` | tcp-tunnel *(unchanged)* |
+| `--http-tunnel-hosts` | http-tunnel *(unchanged)* |
+| IP literal | direct-ip *(unchanged)* |
+| YouTube / ad / analytics suffixes | sni-rewrite *(unchanged)* |
+| Google suffixes | direct *(unchanged)* |
+| Built-in relay defaults (`googlevideo.com`) + `--relay-tunnel-hosts` | relay |
+| **anything else** | **passthrough** (direct via original interface) |
+
+The built-in relay list is just `googlevideo.com` for now; extend it
+with `--relay-tunnel-hosts` (same comma-separated suffix format as
+`--tcp-tunnel-hosts`).
+
+### When gorelay refuses to start `--tunnel`
+
+If the system's default route is already going via a tunnel interface
+(`tun*`, `utun*`, `wg*`, `nordlynx`, `proton*`, `mullvad*`, `ipsec*`,
+…) gorelay errors out instead of trying to layer on top. Stop the
+other VPN first.
+
+If a previous `--tunnel` run left a state file and is still running,
+gorelay refuses to start a second one. The "running" check is a
+`kill -0` PID liveness probe.
+
+### Working directory
+
+CA cert, state file, and any future per-host artifacts live under
+`--working-dir` (default `~/.gorelay`).
+
+### Tunnel-mode example
+
+```bash
+# Linux / macOS / FreeBSD: tunnel everything, route relay-list hosts through gorelay,
+# pass through everything else directly
+sudo ./gorelay --auth-key SECRET --script-id ID \
+               --worker-url https://gorelay-worker.<sub>.workers.dev \
+               --tunnel --passthrough \
+               --relay-tunnel-hosts chatgpt.com,openai.com
+```
+
+```cmd
+:: Windows (Administrator): same setup
+gorelay.exe --auth-key SECRET --script-id ID ^
+            --worker-url https://gorelay-worker.<sub>.workers.dev ^
+            --tunnel --passthrough ^
+            --relay-tunnel-hosts chatgpt.com,openai.com
+```
+
 ## Flag reference
 
 Every flag can also be set via the corresponding JSON key in the
@@ -198,7 +324,14 @@ config file. Flags win when both are present.
 | `--worker-url` | `worker_url` | — | Cloudflare Worker URL (unlocks the next three) |
 | `--http-tunnel-hosts` | `http_tunnel_hosts` | — | comma-separated host suffixes routed through Worker (HTTP) |
 | `--tcp-tunnel-hosts` | `tcp_tunnel_hosts` | — | comma-separated IPs / CIDR / suffixes routed through Worker (raw TCP) |
+| `--relay-tunnel-hosts` | `relay_tunnel_hosts` | — | extra host suffixes to keep on the relay in `--passthrough` mode (in addition to the built-in `googlevideo.com`); ignored without `--passthrough` |
 | `--bypass-ss` | `bypass_ss` | off | bypass YouTube SafeSearch |
+| `--tunnel` | `tunnel` | off | enable device-wide TUN mode (root/admin required; see [Device-wide tunneling](#device-wide-tunneling---tunnel)) |
+| `--tunnel-ip` | `tunnel_ip` | `198.18.0.1/15` | TUN interface IP + prefix |
+| `--tunnel-name` | `tunnel_name` | *(auto)* | TUN interface name; on macOS/FreeBSD/Windows the kernel auto-assigns if blank, Linux uses `gorelay0` |
+| `--passthrough` | `passthrough` | off | in `--tunnel` mode, send hosts that would otherwise hit `relay` directly via the original interface; only listed hosts proxy through gorelay |
+| `--working-dir` | `working_dir` | `~/.gorelay` | directory for CA, state, and other artifacts (`~` is expanded by gorelay itself, works in cmd.exe too) |
+| `--log-file` | `log_file` | *(stderr)* | write logs to this file (append+create); `~` expands; parent dir is created if missing |
 
 `--auth-key` and at least one `--script-id` are required, but either
 can be supplied entirely from the config file.
@@ -236,6 +369,12 @@ access every gorelay route, so prefer HTTP if your app supports it.
 | `relay returned HTTP 403` on a specific host | Apps Script per-target rate limit, you should visit <https://script.google.com> for troubleshout |
 | Video chunks slow | Apps Script per-call latency caps relay throughput, Just live with it |
 | Apps Script quota exhausted | 20k/day limit hit, you should deploy a new one |
+| `--tunnel`: refuses to start with "default route is via tunnel interface" | another VPN (WireGuard / OpenVPN / sing-box / NordVPN / …) is already active; stop it first |
+| `--tunnel`: refuses with "another gorelay --tunnel is running (pid N)" | leftover state file from a process that's still alive; if you're sure the PID is dead, delete `~/.gorelay/state.json` |
+| `--tunnel` Windows: "wintun.dll: The specified module could not be found" | `wintun.dll` isn't next to `gorelay.exe`; grab the matching arch from <https://www.wintun.net/> or use the release zip which bundles it |
+| `--tunnel` on OpenWRT/embedded: "open /dev/net/tun: no such device" | TUN kernel module not loaded; `opkg install kmod-tun` |
+| `--tunnel` on Termux: same error | `/dev/tun` missing; create it once with `mknod /dev/tun c 10 200` (needs root) |
+| `--tunnel` works but DNS broken | system resolver's upstreams unreachable; check `/etc/resolv.conf`, or add upstreams to `--relay-tunnel-hosts` so they go through the relay |
 
 ## Building from source
 
