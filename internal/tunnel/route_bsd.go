@@ -122,8 +122,20 @@ func sendRouteMessage(msgType uint8, dst, gw netip.Addr, prefixBits int, ifindex
 	return nil
 }
 
+var (
+	splitLowHalf, _  = netip.ParseAddr("0.0.0.0")
+	splitHighHalf, _ = netip.ParseAddr("128.0.0.0")
+)
+
 func bsdAddDefaultRouteVia(gateway netip.Addr, seq int) error {
-	return sendRouteMessage(unix.RTM_ADD, netip.IPv4Unspecified(), gateway, 0, 0, seq)
+	if err := sendRouteMessage(unix.RTM_ADD, splitLowHalf, gateway, 1, 0, seq); err != nil {
+		return fmt.Errorf("0.0.0.0/1: %w", err)
+	}
+	if err := sendRouteMessage(unix.RTM_ADD, splitHighHalf, gateway, 1, 0, seq+1); err != nil {
+		_ = sendRouteMessage(unix.RTM_DELETE, splitLowHalf, splitLowHalf, 1, 0, seq+100)
+		return fmt.Errorf("128.0.0.0/1: %w", err)
+	}
+	return nil
 }
 
 func bsdAddHostRoute(dst, gateway netip.Addr, seq int) error {
@@ -135,6 +147,10 @@ func bsdDelHostRoute(dst netip.Addr, seq int) error {
 }
 
 func bsdDelDefaultRoute(seq int) error {
-	return sendRouteMessage(unix.RTM_DELETE,
-		netip.IPv4Unspecified(), netip.IPv4Unspecified(), 0, 0, seq)
+	err1 := sendRouteMessage(unix.RTM_DELETE, splitLowHalf, splitLowHalf, 1, 0, seq)
+	err2 := sendRouteMessage(unix.RTM_DELETE, splitHighHalf, splitHighHalf, 1, 0, seq+1)
+	if err1 != nil {
+		return err1
+	}
+	return err2
 }
