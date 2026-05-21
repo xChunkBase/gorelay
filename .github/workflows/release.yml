@@ -9,6 +9,9 @@ on:
 permissions:
     contents: write
 
+env:
+    WINTUN_VERSION: "0.14.1"
+
 jobs:
     build:
         name: build (${{ matrix.goos }}/${{ matrix.goarch }}${{ matrix.goarm && format('v{0}', matrix.goarm) || '' }})
@@ -47,9 +50,36 @@ jobs:
                   set -eu
                   suffix=""
                   [ -n "${GOARM:-}" ] && suffix="v${GOARM}"
-                  name="gorelay-${GOOS}-${GOARCH}${suffix}${EXT}"
-                  go build -trimpath -ldflags="-s -w" -o "$name" ./cmd/gorelay
-                  echo "ASSET=$name" >> "$GITHUB_ENV"
+                  base="gorelay-${GOOS}-${GOARCH}${suffix}"
+                  bin="${base}${EXT}"
+                  go build -trimpath -ldflags="-s -w" -o "$bin" ./cmd/gorelay
+                  echo "BIN=$bin" >> "$GITHUB_ENV"
+                  echo "BASE=$base" >> "$GITHUB_ENV"
+
+            - name: Bundle WinTun (Windows)
+              if: matrix.goos == 'windows'
+              env:
+                  GOARCH: ${{ matrix.goarch }}
+              run: |
+                  set -eu
+                  curl -sSLO "https://www.wintun.net/builds/wintun-${WINTUN_VERSION}.zip"
+                  unzip -q "wintun-${WINTUN_VERSION}.zip"
+                  case "$GOARCH" in
+                      amd64) arch=amd64 ;;
+                      arm64) arch=arm64 ;;
+                      "386") arch=x86 ;;
+                      *)
+                          echo "no wintun.dll for GOARCH=$GOARCH" >&2
+                          exit 1
+                          ;;
+                  esac
+                  cp "wintun/bin/${arch}/wintun.dll" .
+                  zip "${BASE}.zip" "${BIN}" wintun.dll
+                  echo "ASSET=${BASE}.zip" >> "$GITHUB_ENV"
+
+            - name: Set asset name (non-Windows)
+              if: matrix.goos != 'windows'
+              run: echo "ASSET=$BIN" >> "$GITHUB_ENV"
 
             - uses: actions/upload-artifact@v4
               with:
