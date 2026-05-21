@@ -192,7 +192,7 @@ func (p *proxy) dispatchTunnel(ctx context.Context, c net.Conn,
 			return
 		}
 		slog.Info("tunnel", "host", host, "port", port, "mode", "direct-ip")
-		upstream, derr := net.DialTimeout("tcp4",
+		upstream, derr := dialOutbound("tcp4",
 			net.JoinHostPort(host, strconv.Itoa(port)), ipLiteralDialTimeout)
 		if derr != nil {
 			slog.Debug("tunnel ended with error",

@@ -20,7 +20,7 @@ func directTunnel(client net.Conn, host string, port int) error {
 
 func directTunnelWithTimeout(client net.Conn, host string, port int, timeout time.Duration) error {
 	addr := net.JoinHostPort(host, itoa(port))
-	upstream, err := net.DialTimeout("tcp4", addr, timeout)
+	upstream, err := dialOutbound("tcp4", addr, timeout)
 	if err != nil {
 		return err
 	}
@@ -46,7 +46,7 @@ func sniRewriteTunnel(client net.Conn, host string, port int,
 	defer innerTLS.Close()
 
 	upstreamAddr := net.JoinHostPort(googleIP, itoa(port))
-	rawUp, err := net.DialTimeout("tcp", upstreamAddr, dialTimeout)
+	rawUp, err := dialOutbound("tcp", upstreamAddr, dialTimeout)
 	if err != nil {
 		return err
 	}

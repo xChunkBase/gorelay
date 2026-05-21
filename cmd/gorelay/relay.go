@@ -104,6 +104,7 @@ func (r *relayClient) routesViaHTTPTunnel(host string) bool {
 
 func newRelayHTTPClient(cfg *Config) *http.Client {
 	dialer := &net.Dialer{Timeout: relayDialTO, KeepAlive: 30 * time.Second}
+	applyBypassControl(dialer)
 
 	tlsCfg := &tls.Config{
 		ServerName: cfg.FrontDomain,
