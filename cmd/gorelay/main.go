@@ -38,9 +38,8 @@ func main() {
 		os.Exit(2)
 	}
 	if cfg.RelayHosts != "" && !cfg.Passthrough {
-		fmt.Fprintln(os.Stderr,
-			"--relay-tunnel-hosts only takes effect with --passthrough (without it, every unmatched host already goes through the relay).")
-		os.Exit(2)
+		slog.Warn("--relay-tunnel-hosts ignored without --passthrough (every unmatched host already goes through the relay)")
+		cfg.RelayHosts = ""
 	}
 
 	if cfg.BypassSS {
