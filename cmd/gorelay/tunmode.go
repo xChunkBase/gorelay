@@ -52,17 +52,26 @@ func runTunnel(ctx context.Context, cfg *Config, dispatch tunnelDispatch) error 
 		n, _ := conn.Read(buf)
 		conn.SetReadDeadline(time.Time{})
 
-		if n == 0 {
-			slog.Info("tunnel flow", "dst", dstIP, "port", port, "sniff", "no-data")
-			return
+		host, proto, ok := "", "", false
+		if n > 0 {
+			host, proto, ok = sniffHostname(buf[:n])
+		}
+		if !ok {
+			host = dstIP.String()
+			if n == 0 {
+				proto = "no-data"
+			} else {
+				proto = "raw"
+			}
 		}
 
-		host, proto, ok := sniffHostname(buf[:n])
-		if !ok {
-			slog.Info("tunnel flow", "dst", dstIP, "port", port, "sniff", "unknown")
-			return
+		var downstream net.Conn = conn
+		if n > 0 {
+			downstream = &peekedConn{Conn: conn, peeked: buf[:n]}
 		}
+
 		slog.Info("tunnel flow", "dst", dstIP, "port", port, "host", host, "proto", proto)
+		dispatch(ctx, downstream, host, int(port))
 	}
 
 	return runNetstack(ctx, tun.File(), tun.MTU(), onFlow)
