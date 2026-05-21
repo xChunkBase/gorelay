@@ -4,6 +4,7 @@ package main
 
 import (
 	"fmt"
+	"log/slog"
 	"net/netip"
 	"os"
 	"strings"
@@ -13,7 +14,10 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-const linuxDefaultMTU = 1500
+const (
+	linuxDefaultMTU  = 1500
+	tunRouteMetric   = 1
+)
 
 type linuxIfReq struct {
 	Name  [unix.IFNAMSIZ]byte
@@ -40,6 +44,11 @@ func openTUN(name string, ip netip.Prefix) (tunDevice, restoreFn, error) {
 		return nil, nil, fmt.Errorf("interface name too long: %q", name)
 	}
 
+	origIface, origGateway, origIfindex, err := defaultRoute()
+	if err != nil {
+		return nil, nil, fmt.Errorf("snapshot default route: %w", err)
+	}
+
 	f, err := os.OpenFile("/dev/net/tun", os.O_RDWR, 0)
 	if err != nil {
 		return nil, nil, fmt.Errorf("open /dev/net/tun: %w", err)
@@ -61,7 +70,7 @@ func openTUN(name string, ip netip.Prefix) (tunDevice, restoreFn, error) {
 
 	actualName := strings.TrimRight(string(req.Name[:]), "\x00")
 
-	ifindex, err := ifIndexByName(actualName)
+	tunIfindex, err := ifIndexByName(actualName)
 	if err != nil {
 		f.Close()
 		return nil, nil, err
@@ -74,16 +83,74 @@ func openTUN(name string, ip netip.Prefix) (tunDevice, restoreFn, error) {
 	}
 	defer unix.Close(nl)
 
-	if err := netlinkAddrAdd(nl, ifindex, ip, 1); err != nil {
+	if err := netlinkAddrAdd(nl, tunIfindex, ip, 1); err != nil {
 		f.Close()
 		return nil, nil, fmt.Errorf("addr add %s on %s: %w", ip, actualName, err)
 	}
-	if err := netlinkLinkUp(nl, ifindex, 2); err != nil {
+	if err := netlinkLinkUp(nl, tunIfindex, 2); err != nil {
 		f.Close()
 		return nil, nil, fmt.Errorf("link up %s: %w", actualName, err)
 	}
 
+	var installedBypass []netip.Addr
+	seq := uint32(3)
+	addBypass := func(targets []netip.Addr, label string) {
+		for _, ip := range targets {
+			if err := netlinkAddHostRoute(nl, ip, origIfindex, origGateway, seq); err != nil {
+				slog.Warn("tunnel: bypass route failed",
+					"ip", ip, "kind", label, "via", origIface, "err", err)
+				seq++
+				continue
+			}
+			installedBypass = append(installedBypass, ip)
+			seq++
+		}
+	}
+
+	var dnsList, hostsList []netip.Addr
+	if origGateway.IsValid() {
+		dnsList = dnsServers(origGateway)
+		hostsList = hostsFileIPs()
+		addBypass(dnsList, "dns")
+		addBypass(hostsList, "hosts")
+	} else {
+		slog.Warn("tunnel: original default route has no gateway, skipping bypass routes",
+			"iface", origIface)
+	}
+
+	if err := netlinkAddDefaultRouteViaTUN(nl, tunIfindex, tunRouteMetric, seq); err != nil {
+		for i, ip := range installedBypass {
+			_ = netlinkDelHostRoute(nl, ip, origIfindex, uint32(1000+i))
+		}
+		f.Close()
+		return nil, nil, fmt.Errorf("default route via %s: %w", actualName, err)
+	}
+
+	setBypassInterface(origIface)
+
+	slog.Info("tunnel installed",
+		"tun", actualName,
+		"tun_ip", ip,
+		"bypass_iface", origIface,
+		"dns_routes", len(dnsList),
+		"hosts_routes", len(hostsList))
+
 	t := &linuxTUN{file: f, name: actualName, mtu: linuxDefaultMTU}
-	restore := func() error { return f.Close() }
+	restore := func() error {
+		clearBypassInterface()
+
+		rnl, rerr := netlinkSocket()
+		if rerr == nil {
+			for i, ip := range installedBypass {
+				if err := netlinkDelHostRoute(rnl, ip, origIfindex, uint32(2000+i)); err != nil {
+					slog.Debug("tunnel: bypass route delete failed",
+						"ip", ip, "err", err)
+				}
+			}
+			unix.Close(rnl)
+		}
+
+		return f.Close()
+	}
 	return t, restore, nil
 }

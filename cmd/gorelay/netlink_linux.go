@@ -4,8 +4,12 @@ package main
 
 import (
 	"encoding/binary"
+	"errors"
 	"fmt"
 	"net/netip"
+	"os"
+	"strconv"
+	"strings"
 	"syscall"
 	"unsafe"
 
@@ -80,6 +84,229 @@ func netlinkAddrAdd(fd int, ifindex int, ip netip.Prefix, seq uint32) error {
 	copy(msg[36:40], addr[:])
 
 	return netlinkRequest(fd, msg, seq)
+}
+
+func netlinkAddDefaultRouteViaTUN(fd int, ifindex int, metric uint32, seq uint32) error {
+	const totalLen = 44
+	msg := make([]byte, totalLen)
+
+	binary.NativeEndian.PutUint32(msg[0:4], totalLen)
+	binary.NativeEndian.PutUint16(msg[4:6], unix.RTM_NEWROUTE)
+	binary.NativeEndian.PutUint16(msg[6:8],
+		unix.NLM_F_REQUEST|unix.NLM_F_ACK|unix.NLM_F_CREATE|unix.NLM_F_EXCL)
+	binary.NativeEndian.PutUint32(msg[8:12], seq)
+
+	msg[16] = unix.AF_INET
+	msg[17] = 0
+	msg[18] = 0
+	msg[19] = 0
+	msg[20] = unix.RT_TABLE_MAIN
+	msg[21] = unix.RTPROT_BOOT
+	msg[22] = unix.RT_SCOPE_LINK
+	msg[23] = unix.RTN_UNICAST
+	binary.NativeEndian.PutUint32(msg[24:28], 0)
+
+	binary.NativeEndian.PutUint16(msg[28:30], 8)
+	binary.NativeEndian.PutUint16(msg[30:32], unix.RTA_OIF)
+	binary.NativeEndian.PutUint32(msg[32:36], uint32(ifindex))
+
+	binary.NativeEndian.PutUint16(msg[36:38], 8)
+	binary.NativeEndian.PutUint16(msg[38:40], unix.RTA_PRIORITY)
+	binary.NativeEndian.PutUint32(msg[40:44], metric)
+
+	return netlinkRequest(fd, msg, seq)
+}
+
+func netlinkAddHostRoute(fd int, dst netip.Addr, ifindex int, gateway netip.Addr, seq uint32) error {
+	if !dst.Is4() {
+		return fmt.Errorf("only IPv4 dst supported, got %s", dst)
+	}
+	const totalLen = 52
+	msg := make([]byte, totalLen)
+
+	binary.NativeEndian.PutUint32(msg[0:4], totalLen)
+	binary.NativeEndian.PutUint16(msg[4:6], unix.RTM_NEWROUTE)
+	binary.NativeEndian.PutUint16(msg[6:8],
+		unix.NLM_F_REQUEST|unix.NLM_F_ACK|unix.NLM_F_CREATE|unix.NLM_F_EXCL)
+	binary.NativeEndian.PutUint32(msg[8:12], seq)
+
+	msg[16] = unix.AF_INET
+	msg[17] = 32
+	msg[18] = 0
+	msg[19] = 0
+	msg[20] = unix.RT_TABLE_MAIN
+	msg[21] = unix.RTPROT_BOOT
+	msg[22] = unix.RT_SCOPE_UNIVERSE
+	msg[23] = unix.RTN_UNICAST
+	binary.NativeEndian.PutUint32(msg[24:28], 0)
+
+	dst4 := dst.As4()
+	binary.NativeEndian.PutUint16(msg[28:30], 8)
+	binary.NativeEndian.PutUint16(msg[30:32], unix.RTA_DST)
+	copy(msg[32:36], dst4[:])
+
+	binary.NativeEndian.PutUint16(msg[36:38], 8)
+	binary.NativeEndian.PutUint16(msg[38:40], unix.RTA_OIF)
+	binary.NativeEndian.PutUint32(msg[40:44], uint32(ifindex))
+
+	gw4 := gateway.As4()
+	binary.NativeEndian.PutUint16(msg[44:46], 8)
+	binary.NativeEndian.PutUint16(msg[46:48], unix.RTA_GATEWAY)
+	copy(msg[48:52], gw4[:])
+
+	return netlinkRequest(fd, msg, seq)
+}
+
+func netlinkDelHostRoute(fd int, dst netip.Addr, ifindex int, seq uint32) error {
+	if !dst.Is4() {
+		return fmt.Errorf("only IPv4 dst supported, got %s", dst)
+	}
+	const totalLen = 44
+	msg := make([]byte, totalLen)
+
+	binary.NativeEndian.PutUint32(msg[0:4], totalLen)
+	binary.NativeEndian.PutUint16(msg[4:6], unix.RTM_DELROUTE)
+	binary.NativeEndian.PutUint16(msg[6:8], unix.NLM_F_REQUEST|unix.NLM_F_ACK)
+	binary.NativeEndian.PutUint32(msg[8:12], seq)
+
+	msg[16] = unix.AF_INET
+	msg[17] = 32
+	msg[20] = unix.RT_TABLE_MAIN
+	msg[22] = unix.RT_SCOPE_UNIVERSE
+	msg[23] = unix.RTN_UNICAST
+
+	dst4 := dst.As4()
+	binary.NativeEndian.PutUint16(msg[28:30], 8)
+	binary.NativeEndian.PutUint16(msg[30:32], unix.RTA_DST)
+	copy(msg[32:36], dst4[:])
+
+	binary.NativeEndian.PutUint16(msg[36:38], 8)
+	binary.NativeEndian.PutUint16(msg[38:40], unix.RTA_OIF)
+	binary.NativeEndian.PutUint32(msg[40:44], uint32(ifindex))
+
+	return netlinkRequest(fd, msg, seq)
+}
+
+func defaultRoute() (iface string, gateway netip.Addr, ifindex int, err error) {
+	data, ferr := os.ReadFile("/proc/net/route")
+	if ferr != nil {
+		return "", netip.Addr{}, 0, fmt.Errorf("read /proc/net/route: %w", ferr)
+	}
+	lines := strings.Split(string(data), "\n")
+	for i, line := range lines {
+		if i == 0 {
+			continue
+		}
+		fields := strings.Fields(line)
+		if len(fields) < 8 {
+			continue
+		}
+		if fields[1] != "00000000" {
+			continue
+		}
+		flags, _ := strconv.ParseUint(fields[3], 16, 16)
+		if flags&0x1 == 0 {
+			continue
+		}
+		if strings.HasPrefix(fields[0], "gorelay") {
+			continue
+		}
+
+		iface = fields[0]
+
+		gwHex := fields[2]
+		if len(gwHex) == 8 {
+			var gw [4]byte
+			for j := 0; j < 4; j++ {
+				b, perr := strconv.ParseUint(gwHex[j*2:j*2+2], 16, 8)
+				if perr != nil {
+					gw = [4]byte{}
+					break
+				}
+				gw[3-j] = byte(b)
+			}
+			gateway, _ = netip.AddrFromSlice(gw[:])
+		}
+
+		ifindex, err = ifIndexByName(iface)
+		if err != nil {
+			return "", netip.Addr{}, 0, err
+		}
+		return iface, gateway, ifindex, nil
+	}
+	return "", netip.Addr{}, 0, errors.New("no default route found in /proc/net/route")
+}
+
+func dnsServers(gateway netip.Addr) []netip.Addr {
+	seen := make(map[netip.Addr]struct{})
+
+	addFromFile := func(path string) {
+		data, err := os.ReadFile(path)
+		if err != nil {
+			return
+		}
+		for _, line := range strings.Split(string(data), "\n") {
+			line = strings.TrimSpace(line)
+			if !strings.HasPrefix(line, "nameserver") {
+				continue
+			}
+			fields := strings.Fields(line)
+			if len(fields) < 2 {
+				continue
+			}
+			a, err := netip.ParseAddr(fields[1])
+			if err != nil || !a.Is4() || a.IsLoopback() {
+				continue
+			}
+			seen[a] = struct{}{}
+		}
+	}
+
+	addFromFile("/etc/resolv.conf")
+	if len(seen) == 0 {
+		addFromFile("/run/systemd/resolve/resolv.conf")
+	}
+
+	if gateway.IsValid() && gateway.Is4() && !gateway.IsLoopback() {
+		seen[gateway] = struct{}{}
+	}
+
+	if a, err := netip.ParseAddr("1.1.1.1"); err == nil {
+		seen[a] = struct{}{}
+	}
+
+	out := make([]netip.Addr, 0, len(seen))
+	for a := range seen {
+		out = append(out, a)
+	}
+	return out
+}
+
+func hostsFileIPs() []netip.Addr {
+	data, err := os.ReadFile("/etc/hosts")
+	if err != nil {
+		return nil
+	}
+	seen := make(map[netip.Addr]struct{})
+	for _, line := range strings.Split(string(data), "\n") {
+		if idx := strings.Index(line, "#"); idx >= 0 {
+			line = line[:idx]
+		}
+		fields := strings.Fields(line)
+		if len(fields) < 2 {
+			continue
+		}
+		a, err := netip.ParseAddr(fields[0])
+		if err != nil || !a.Is4() || a.IsLoopback() {
+			continue
+		}
+		seen[a] = struct{}{}
+	}
+	out := make([]netip.Addr, 0, len(seen))
+	for a := range seen {
+		out = append(out, a)
+	}
+	return out
 }
 
 func netlinkLinkUp(fd int, ifindex int, seq uint32) error {
