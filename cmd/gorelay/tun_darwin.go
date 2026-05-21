@@ -107,6 +107,11 @@ func openTUN(name string, ip netip.Prefix, workingDir string) (tunDevice, restor
 		_ = deleteTunnelState(workingDir)
 	}
 
+	origIface, origGateway, _, err := defaultRoute()
+	if err != nil {
+		return nil, nil, fmt.Errorf("snapshot default route: %w", err)
+	}
+
 	utunFD, utunName, err := openUtun(name)
 	if err != nil {
 		return nil, nil, err
@@ -117,20 +122,74 @@ func openTUN(name string, ip netip.Prefix, workingDir string) (tunDevice, restor
 		return nil, nil, fmt.Errorf("assign IP %s on %s: %w", ip, utunName, err)
 	}
 
+	var installedBypass []netip.Addr
+	seq := 1
+	addBypass := func(targets []netip.Addr, label string) {
+		for _, target := range targets {
+			if err := darwinAddHostRoute(target, origGateway, seq); err != nil {
+				slog.Warn("tunnel: bypass route failed",
+					"ip", target, "kind", label, "via", origIface, "err", err)
+				seq++
+				continue
+			}
+			installedBypass = append(installedBypass, target)
+			seq++
+		}
+	}
+
+	var dnsList, hostsList []netip.Addr
+	if origGateway.IsValid() {
+		dnsList = dnsServers(origGateway)
+		hostsList = hostsFileIPs()
+		addBypass(dnsList, "dns")
+		addBypass(hostsList, "hosts")
+	} else {
+		slog.Warn("tunnel: original default route has no gateway, skipping bypass routes",
+			"iface", origIface)
+	}
+
+	if err := darwinAddDefaultRouteVia(ip.Addr(), seq); err != nil {
+		for i, target := range installedBypass {
+			_ = darwinDelHostRoute(target, 10000+i)
+		}
+		unix.Close(utunFD)
+		return nil, nil, fmt.Errorf("default route via %s: %w", utunName, err)
+	}
+
+	setBypassInterface(origIface)
+
+	bypassIPStrs := make([]string, 0, len(installedBypass))
+	for _, target := range installedBypass {
+		bypassIPStrs = append(bypassIPStrs, target.String())
+	}
+	if err := writeTunnelState(workingDir, tunnelState{
+		PID:       os.Getpid(),
+		TUNName:   utunName,
+		OrigIface: origIface,
+		BypassIPs: bypassIPStrs,
+	}); err != nil {
+		slog.Warn("write tunnel state", "err", err)
+	}
+
+	slog.Info("tunnel installed",
+		"tun", utunName,
+		"tun_ip", ip,
+		"bypass_iface", origIface,
+		"dns_routes", len(dnsList),
+		"hosts_routes", len(hostsList))
+
 	t := &darwinTUN{
 		fd:   utunFD,
 		name: utunName,
 		mtu:  darwinDefaultMTU,
 	}
 
-	if err := writeTunnelState(workingDir, tunnelState{
-		PID:     os.Getpid(),
-		TUNName: utunName,
-	}); err != nil {
-		slog.Warn("write tunnel state", "err", err)
-	}
-
 	restore := func() error {
+		clearBypassInterface()
+		for i, target := range installedBypass {
+			_ = darwinDelHostRoute(target, 20000+i)
+		}
+		_ = darwinDelDefaultRoute(30000)
 		err := t.Close()
 		_ = deleteTunnelState(workingDir)
 		return err

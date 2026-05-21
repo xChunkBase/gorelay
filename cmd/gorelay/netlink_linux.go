@@ -187,23 +187,6 @@ func netlinkDelHostRoute(fd int, dst netip.Addr, ifindex int, seq uint32) error 
 	return netlinkRequest(fd, msg, seq)
 }
 
-var tunnelInterfacePrefixes = []string{
-	"tun", "tap", "utun",
-	"wg",
-	"gorelay",
-	"nordlynx", "proton", "mullvad",
-	"ipsec", "gre", "sit", "ip6tnl",
-}
-
-func isTunnelInterface(name string) bool {
-	for _, p := range tunnelInterfacePrefixes {
-		if strings.HasPrefix(name, p) {
-			return true
-		}
-	}
-	return false
-}
-
 func defaultRoute() (iface string, gateway netip.Addr, ifindex int, err error) {
 	data, ferr := os.ReadFile("/proc/net/route")
 	if ferr != nil {

@@ -1,0 +1,46 @@
+//go:build darwin
+
+package main
+
+import (
+	"net"
+	"sync/atomic"
+	"syscall"
+
+	"golang.org/x/sys/unix"
+)
+
+var bypassIfindex atomic.Int32
+
+func setBypassInterface(name string) {
+	if name == "" {
+		bypassIfindex.Store(0)
+		return
+	}
+	ifc, err := net.InterfaceByName(name)
+	if err != nil {
+		bypassIfindex.Store(0)
+		return
+	}
+	bypassIfindex.Store(int32(ifc.Index))
+}
+
+func clearBypassInterface() {
+	bypassIfindex.Store(0)
+}
+
+func applyBypassControl(d *net.Dialer) {
+	d.Control = func(network, address string, c syscall.RawConn) error {
+		idx := bypassIfindex.Load()
+		if idx == 0 {
+			return nil
+		}
+		var setErr error
+		if err := c.Control(func(fd uintptr) {
+			setErr = unix.SetsockoptInt(int(fd), unix.IPPROTO_IP, unix.IP_BOUND_IF, int(idx))
+		}); err != nil {
+			return err
+		}
+		return setErr
+	}
+}
