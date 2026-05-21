@@ -45,18 +45,8 @@ func openTUN(name string, ip netip.Prefix, workingDir string) (tunDevice, restor
 		return nil, nil, fmt.Errorf("interface name too long: %q", name)
 	}
 
-	if prev, err := readTunnelState(workingDir); err != nil {
-		slog.Warn("invalid tunnel state file, removing", "err", err)
-		_ = deleteTunnelState(workingDir)
-	} else if prev != nil {
-		if processAlive(prev.PID) && prev.PID != os.Getpid() {
-			return nil, nil, fmt.Errorf("another gorelay --tunnel is running (pid %d)", prev.PID)
-		}
-		slog.Info("recovering from previous crashed tunnel run",
-			"prev_pid", prev.PID, "tun", prev.TUNName,
-			"bypass_count", len(prev.BypassIPs))
-		performStateCleanup(prev)
-		_ = deleteTunnelState(workingDir)
+	if err := recoverPriorTunnelRun(workingDir); err != nil {
+		return nil, nil, err
 	}
 
 	origIface, origGateway, origIfindex, err := defaultRoute()
@@ -122,16 +112,9 @@ func openTUN(name string, ip netip.Prefix, workingDir string) (tunDevice, restor
 		}
 	}
 
-	var dnsList, hostsList []netip.Addr
-	if origGateway.IsValid() {
-		dnsList = dnsServers(origGateway)
-		hostsList = hostsFileIPs()
-		addBypass(dnsList, "dns")
-		addBypass(hostsList, "hosts")
-	} else {
-		slog.Warn("tunnel: original default route has no gateway, skipping bypass routes",
-			"iface", origIface)
-	}
+	dnsList, hostsList := collectBypassTargets(origGateway, origIface)
+	addBypass(dnsList, "dns")
+	addBypass(hostsList, "hosts")
 
 	if err := netlinkAddDefaultRouteViaTUN(nl, tunIfindex, tunRouteMetric, seq); err != nil {
 		for i, ip := range installedBypass {
@@ -143,25 +126,8 @@ func openTUN(name string, ip netip.Prefix, workingDir string) (tunDevice, restor
 
 	setBypassInterface(origIface)
 
-	bypassIPStrs := make([]string, 0, len(installedBypass))
-	for _, ip := range installedBypass {
-		bypassIPStrs = append(bypassIPStrs, ip.String())
-	}
-	if err := writeTunnelState(workingDir, tunnelState{
-		PID:       os.Getpid(),
-		TUNName:   actualName,
-		OrigIface: origIface,
-		BypassIPs: bypassIPStrs,
-	}); err != nil {
-		slog.Warn("write tunnel state", "err", err)
-	}
-
-	slog.Info("tunnel installed",
-		"tun", actualName,
-		"tun_ip", ip,
-		"bypass_iface", origIface,
-		"dns_routes", len(dnsList),
-		"hosts_routes", len(hostsList))
+	persistTunnelInstalled(workingDir, actualName, origIface, ip,
+		installedBypass, len(dnsList), len(hostsList))
 
 	t := &linuxTUN{file: f, name: actualName, mtu: linuxDefaultMTU}
 	restore := func() error {

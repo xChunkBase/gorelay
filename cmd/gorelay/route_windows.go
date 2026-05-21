@@ -18,6 +18,12 @@ func defaultRoute() (iface string, gateway netip.Addr, ifindex int, err error) {
 	}
 	defer windows.FreeMibTable(unsafe.Pointer(table))
 
+	var bestName string
+	var bestGateway netip.Addr
+	var bestIndex int
+	var bestMetric uint32
+	found := false
+
 	rows := unsafe.Slice(&table.Table[0], table.NumEntries)
 	for i := range rows {
 		row := &rows[i]
@@ -41,6 +47,10 @@ func defaultRoute() (iface string, gateway netip.Addr, ifindex int, err error) {
 			continue
 		}
 
+		if found && row.Metric >= bestMetric {
+			continue
+		}
+
 		idx, err := windowsConvertLuidToIndex(row.InterfaceLuid)
 		if err != nil {
 			continue
@@ -49,12 +59,21 @@ func defaultRoute() (iface string, gateway netip.Addr, ifindex int, err error) {
 		if err != nil {
 			continue
 		}
-		if isTunnelInterface(ifc.Name) {
-			return "", netip.Addr{}, 0, fmt.Errorf(
-				"default route is via tunnel interface %q (another VPN or tunnel — e.g. WireGuard, OpenVPN — appears to be active). Stop it before starting gorelay --tunnel",
-				ifc.Name)
-		}
-		return ifc.Name, gw, int(idx), nil
+
+		bestName = ifc.Name
+		bestGateway = gw
+		bestIndex = int(idx)
+		bestMetric = row.Metric
+		found = true
 	}
-	return "", netip.Addr{}, 0, fmt.Errorf("no default route found in routing table")
+
+	if !found {
+		return "", netip.Addr{}, 0, fmt.Errorf("no default route found in routing table")
+	}
+	if isTunnelInterface(bestName) {
+		return "", netip.Addr{}, 0, fmt.Errorf(
+			"default route is via tunnel interface %q (another VPN or tunnel — e.g. WireGuard, OpenVPN — appears to be active). Stop it before starting gorelay --tunnel",
+			bestName)
+	}
+	return bestName, bestGateway, bestIndex, nil
 }

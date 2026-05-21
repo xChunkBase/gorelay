@@ -48,7 +48,7 @@ func runTunnel(ctx context.Context, cfg *Config, dispatch tunnelDispatch) error 
 		defer conn.Close()
 
 		conn.SetReadDeadline(time.Now().Add(2 * time.Second))
-		buf := make([]byte, 4096)
+		buf := make([]byte, 16384)
 		n, _ := conn.Read(buf)
 		conn.SetReadDeadline(time.Time{})
 

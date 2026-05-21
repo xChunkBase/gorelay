@@ -20,22 +20,26 @@ func stateFilePath(workingDir string) string {
 	if workingDir == "" {
 		return ""
 	}
-	if err := os.MkdirAll(workingDir, 0o755); err != nil {
-		return ""
-	}
 	return filepath.Join(workingDir, "state.json")
 }
 
 func writeTunnelState(workingDir string, state tunnelState) error {
-	path := stateFilePath(workingDir)
-	if path == "" {
+	if workingDir == "" {
 		return errors.New("no writable state directory")
+	}
+	if err := os.MkdirAll(workingDir, 0o755); err != nil {
+		return err
 	}
 	data, err := json.MarshalIndent(state, "", "  ")
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(path, data, 0o600)
+	final := filepath.Join(workingDir, "state.json")
+	tmp := final + ".tmp"
+	if err := os.WriteFile(tmp, data, 0o600); err != nil {
+		return err
+	}
+	return os.Rename(tmp, final)
 }
 
 func readTunnelState(workingDir string) (*tunnelState, error) {
