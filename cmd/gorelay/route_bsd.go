@@ -1,4 +1,4 @@
-//go:build darwin
+//go:build darwin || freebsd
 
 package main
 
@@ -13,7 +13,7 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-func darwinRouteSocket() (int, error) {
+func bsdRouteSocket() (int, error) {
 	fd, err := unix.Socket(unix.AF_ROUTE, unix.SOCK_RAW, 0)
 	if err != nil {
 		return -1, fmt.Errorf("PF_ROUTE socket: %w", err)
@@ -108,7 +108,7 @@ func sendRouteMessage(msgType uint8, dst, gw netip.Addr, prefixBits int, ifindex
 		return fmt.Errorf("marshal route message: %w", err)
 	}
 
-	fd, err := darwinRouteSocket()
+	fd, err := bsdRouteSocket()
 	if err != nil {
 		return err
 	}
@@ -120,19 +120,19 @@ func sendRouteMessage(msgType uint8, dst, gw netip.Addr, prefixBits int, ifindex
 	return nil
 }
 
-func darwinAddDefaultRouteVia(gateway netip.Addr, seq int) error {
+func bsdAddDefaultRouteVia(gateway netip.Addr, seq int) error {
 	return sendRouteMessage(unix.RTM_ADD, netip.IPv4Unspecified(), gateway, 0, 0, seq)
 }
 
-func darwinAddHostRoute(dst, gateway netip.Addr, seq int) error {
+func bsdAddHostRoute(dst, gateway netip.Addr, seq int) error {
 	return sendRouteMessage(unix.RTM_ADD, dst, gateway, 32, 0, seq)
 }
 
-func darwinDelHostRoute(dst netip.Addr, seq int) error {
+func bsdDelHostRoute(dst netip.Addr, seq int) error {
 	return sendRouteMessage(unix.RTM_DELETE, dst, dst, 32, 0, seq)
 }
 
-func darwinDelDefaultRoute(seq int) error {
+func bsdDelDefaultRoute(seq int) error {
 	return sendRouteMessage(unix.RTM_DELETE,
 		netip.IPv4Unspecified(), netip.IPv4Unspecified(), 0, 0, seq)
 }

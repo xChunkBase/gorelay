@@ -1,4 +1,4 @@
-//go:build darwin
+//go:build darwin || freebsd
 
 package main
 
@@ -9,6 +9,8 @@ import (
 
 	"golang.org/x/sys/unix"
 )
+
+const ipBoundIF = 25
 
 var bypassIfindex atomic.Int32
 
@@ -37,7 +39,7 @@ func applyBypassControl(d *net.Dialer) {
 		}
 		var setErr error
 		if err := c.Control(func(fd uintptr) {
-			setErr = unix.SetsockoptInt(int(fd), unix.IPPROTO_IP, unix.IP_BOUND_IF, int(idx))
+			setErr = unix.SetsockoptInt(int(fd), unix.IPPROTO_IP, ipBoundIF, int(idx))
 		}); err != nil {
 			return err
 		}

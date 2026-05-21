@@ -20,21 +20,6 @@ const (
 	utunOptIfname    = 2
 )
 
-type sockaddrIn4 struct {
-	Len    uint8
-	Family uint8
-	Port   [2]byte
-	Addr   [4]byte
-	Zero   [8]byte
-}
-
-type inAliasReq struct {
-	Name [unix.IFNAMSIZ]byte
-	Addr sockaddrIn4
-	Dst  sockaddrIn4
-	Mask sockaddrIn4
-}
-
 type darwinTUN struct {
 	fd        int
 	name      string
@@ -117,7 +102,7 @@ func openTUN(name string, ip netip.Prefix, workingDir string) (tunDevice, restor
 		return nil, nil, err
 	}
 
-	if err := assignUtunAddr(utunName, ip); err != nil {
+	if err := assignInterfaceAddr(utunName, ip); err != nil {
 		unix.Close(utunFD)
 		return nil, nil, fmt.Errorf("assign IP %s on %s: %w", ip, utunName, err)
 	}
@@ -126,7 +111,7 @@ func openTUN(name string, ip netip.Prefix, workingDir string) (tunDevice, restor
 	seq := 1
 	addBypass := func(targets []netip.Addr, label string) {
 		for _, target := range targets {
-			if err := darwinAddHostRoute(target, origGateway, seq); err != nil {
+			if err := bsdAddHostRoute(target, origGateway, seq); err != nil {
 				slog.Warn("tunnel: bypass route failed",
 					"ip", target, "kind", label, "via", origIface, "err", err)
 				seq++
@@ -148,9 +133,9 @@ func openTUN(name string, ip netip.Prefix, workingDir string) (tunDevice, restor
 			"iface", origIface)
 	}
 
-	if err := darwinAddDefaultRouteVia(ip.Addr(), seq); err != nil {
+	if err := bsdAddDefaultRouteVia(ip.Addr(), seq); err != nil {
 		for i, target := range installedBypass {
-			_ = darwinDelHostRoute(target, 10000+i)
+			_ = bsdDelHostRoute(target, 10000+i)
 		}
 		unix.Close(utunFD)
 		return nil, nil, fmt.Errorf("default route via %s: %w", utunName, err)
@@ -187,9 +172,9 @@ func openTUN(name string, ip netip.Prefix, workingDir string) (tunDevice, restor
 	restore := func() error {
 		clearBypassInterface()
 		for i, target := range installedBypass {
-			_ = darwinDelHostRoute(target, 20000+i)
+			_ = bsdDelHostRoute(target, 20000+i)
 		}
-		_ = darwinDelDefaultRoute(30000)
+		_ = bsdDelDefaultRoute(30000)
 		err := t.Close()
 		_ = deleteTunnelState(workingDir)
 		return err
@@ -238,53 +223,4 @@ func openUtun(requestedName string) (int, string, error) {
 		return -1, "", fmt.Errorf("UTUN_OPT_IFNAME: %w", err)
 	}
 	return fd, name, nil
-}
-
-func assignUtunAddr(name string, ip netip.Prefix) error {
-	s, err := unix.Socket(unix.AF_INET, unix.SOCK_DGRAM, 0)
-	if err != nil {
-		return fmt.Errorf("AF_INET socket: %w", err)
-	}
-	defer unix.Close(s)
-
-	addr4 := ip.Addr().As4()
-	mask := prefixToMask4(ip.Bits())
-
-	var req inAliasReq
-	copy(req.Name[:], name)
-
-	req.Addr.Len = uint8(unsafe.Sizeof(req.Addr))
-	req.Addr.Family = unix.AF_INET
-	req.Addr.Addr = addr4
-
-	req.Dst.Len = uint8(unsafe.Sizeof(req.Dst))
-	req.Dst.Family = unix.AF_INET
-	req.Dst.Addr = addr4
-
-	req.Mask.Len = uint8(unsafe.Sizeof(req.Mask))
-	req.Mask.Family = unix.AF_INET
-	req.Mask.Addr = mask
-
-	if _, _, errno := unix.Syscall(
-		syscall.SYS_IOCTL,
-		uintptr(s),
-		uintptr(unix.SIOCAIFADDR),
-		uintptr(unsafe.Pointer(&req)),
-	); errno != 0 {
-		return fmt.Errorf("SIOCAIFADDR: %w", errno)
-	}
-	return nil
-}
-
-func prefixToMask4(bits int) [4]byte {
-	var m uint32
-	if bits > 0 && bits <= 32 {
-		m = ^uint32(0) << (32 - bits)
-	}
-	var out [4]byte
-	out[0] = byte(m >> 24)
-	out[1] = byte(m >> 16)
-	out[2] = byte(m >> 8)
-	out[3] = byte(m)
-	return out
 }

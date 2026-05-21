@@ -1,4 +1,4 @@
-//go:build darwin
+//go:build darwin || freebsd
 
 package main
 
@@ -16,7 +16,7 @@ func performStateCleanup(state *tunnelState) {
 		if err != nil {
 			continue
 		}
-		if err := darwinDelHostRoute(ip, 5000+i); err != nil {
+		if err := bsdDelHostRoute(ip, 5000+i); err != nil {
 			slog.Debug("cleanup: bypass route delete failed",
 				"ip", ip, "err", err)
 		}
