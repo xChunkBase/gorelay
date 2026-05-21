@@ -31,10 +31,11 @@ type linuxTUN struct {
 	mtu  int
 }
 
-func (t *linuxTUN) File() *os.File { return t.file }
-func (t *linuxTUN) MTU() int       { return t.mtu }
-func (t *linuxTUN) Name() string   { return t.name }
-func (t *linuxTUN) Close() error   { return t.file.Close() }
+func (t *linuxTUN) ReadPacket(buf []byte) (int, error)  { return t.file.Read(buf) }
+func (t *linuxTUN) WritePacket(buf []byte) (int, error) { return t.file.Write(buf) }
+func (t *linuxTUN) MTU() int                            { return t.mtu }
+func (t *linuxTUN) Name() string                        { return t.name }
+func (t *linuxTUN) Close() error                        { return t.file.Close() }
 
 func openTUN(name string, ip netip.Prefix, workingDir string) (tunDevice, restoreFn, error) {
 	if name == "" {

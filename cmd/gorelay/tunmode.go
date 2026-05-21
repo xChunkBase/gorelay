@@ -7,12 +7,12 @@ import (
 	"log/slog"
 	"net"
 	"net/netip"
-	"os"
 	"time"
 )
 
 type tunDevice interface {
-	File() *os.File
+	ReadPacket(buf []byte) (int, error)
+	WritePacket(buf []byte) (int, error)
 	MTU() int
 	Name() string
 	Close() error
@@ -74,5 +74,5 @@ func runTunnel(ctx context.Context, cfg *Config, dispatch tunnelDispatch) error 
 		dispatch(ctx, downstream, host, int(port))
 	}
 
-	return runNetstack(ctx, tun.File(), tun.MTU(), onFlow)
+	return runNetstack(ctx, tun, onFlow)
 }
