@@ -9,26 +9,33 @@ import (
 	"net"
 	"net/http"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 )
 
 type proxy struct {
-	cfg       *Config
-	ca        *CA
-	relay     *relayClient
-	tunnel    *tcpTunnelClient
-	tcpTunnel *hostMatcher
-	pinTrack  *pinTracker
+	cfg        *Config
+	ca         *CA
+	relay      *relayClient
+	tunnel     *tcpTunnelClient
+	tcpTunnel  *hostMatcher
+	relayHosts *hostMatcher
+	pinTrack   *pinTracker
 }
 
 func newProxy(cfg *Config, ca *CA, relay *relayClient) *proxy {
+	relayList := strings.Join(defaultRelaySuffixes, ",")
+	if cfg.RelayHosts != "" {
+		relayList += "," + cfg.RelayHosts
+	}
 	p := &proxy{
-		cfg:       cfg,
-		ca:        ca,
-		relay:     relay,
-		tcpTunnel: parseHostMatcher(cfg.TCPTunnelHosts),
-		pinTrack:  newPinTracker(),
+		cfg:        cfg,
+		ca:         ca,
+		relay:      relay,
+		tcpTunnel:  parseHostMatcher(cfg.TCPTunnelHosts),
+		relayHosts: parseHostMatcher(relayList),
+		pinTrack:   newPinTracker(),
 	}
 	if cfg.WorkerURL != "" {
 		p.tunnel = newTCPTunnelClient(relay, cfg.WorkerURL, cfg.AuthKey)
@@ -213,11 +220,36 @@ func (p *proxy) dispatchTunnel(ctx context.Context, c net.Conn,
 	if httpTunnel {
 		mode = routeRelay
 	}
+
+	passthrough := p.cfg.Tunnel && p.cfg.Passthrough &&
+		mode == routeRelay && !httpTunnel &&
+		!p.relayHosts.matchesHost(host)
+
 	modeStr := mode.String()
 	if httpTunnel {
 		modeStr = "http-tunnel"
 	}
+	if passthrough {
+		modeStr = "passthrough"
+	}
 	slog.Info("tunnel", "host", host, "port", port, "mode", modeStr)
+
+	if passthrough {
+		upstream, derr := dialOutbound("tcp",
+			net.JoinHostPort(host, strconv.Itoa(port)), dialTimeout)
+		if derr != nil {
+			slog.Debug("tunnel ended with error",
+				"host", host, "mode", "passthrough", "err", derr)
+			return
+		}
+		err := splice(c, upstream)
+		upstream.Close()
+		if err != nil && !isClosedConnErr(err) {
+			slog.Debug("tunnel ended with error",
+				"host", host, "mode", "passthrough", "err", err)
+		}
+		return
+	}
 
 	var err error
 	switch mode {

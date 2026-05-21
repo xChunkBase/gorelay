@@ -6,6 +6,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"log/slog"
 	"os"
 	"os/signal"
@@ -27,13 +28,16 @@ type Config struct {
 	WorkerURL       string `json:"worker_url"`
 	TCPTunnelHosts  string `json:"tcp_tunnel_hosts"`
 	HTTPTunnelHosts string `json:"http_tunnel_hosts"`
+	RelayHosts      string `json:"relay_tunnel_hosts"`
 	BypassSS        bool   `json:"bypass_ss"`
 
-	Tunnel     bool   `json:"tunnel"`
-	TunnelIP   string `json:"tunnel_ip"`
-	TunnelName string `json:"tunnel_name"`
+	Tunnel      bool   `json:"tunnel"`
+	TunnelIP    string `json:"tunnel_ip"`
+	TunnelName  string `json:"tunnel_name"`
+	Passthrough bool   `json:"passthrough"`
 
 	WorkingDir string `json:"working_dir"`
+	LogFile    string `json:"log_file"`
 }
 
 const defaultConfigPath = "config.json"
@@ -41,7 +45,7 @@ const defaultConfigPath = "config.json"
 func main() {
 	cfg := parseFlags()
 
-	setupLogger(cfg.LogLevel)
+	setupLogger(cfg.LogLevel, cfg.LogFile)
 
 	if len(cfg.ScriptIDs) == 0 || cfg.AuthKey == "" {
 		fmt.Fprintln(os.Stderr, "auth-key and at least one script-id are required.")
@@ -123,7 +127,10 @@ func parseFlags() *Config {
 		tunnel          bool
 		tunnelIP        string
 		tunnelName      string
+		passthrough     bool
+		relayHosts      string
 		workingDir      string
+		logFile         string
 		scriptIDs       []string
 	)
 
@@ -142,7 +149,10 @@ func parseFlags() *Config {
 	flag.BoolVar(&tunnel, "tunnel", false, "device-wide TUN tunnel (requires root/admin)")
 	flag.StringVar(&tunnelIP, "tunnel-ip", cfg.TunnelIP, "TUN device IP/prefix")
 	flag.StringVar(&tunnelName, "tunnel-name", "", "TUN device name (auto if empty)")
+	flag.BoolVar(&passthrough, "passthrough", false, "in --tunnel mode, send unmatched hosts directly via original interface (only listed hosts proxy through gorelay)")
+	flag.StringVar(&relayHosts, "relay-tunnel-hosts", "", "host suffixes that should go through the relay (extends the built-in default list; only consulted in --passthrough mode)")
 	flag.StringVar(&workingDir, "working-dir", cfg.WorkingDir, "directory for CA, state, and other gorelay artifacts")
+	flag.StringVar(&logFile, "log-file", "", "write logs to this file instead of stderr (~ expands to home)")
 
 	flag.Func("script-id", "Apps Script Deployment ID, repeat for load balancing",
 		func(v string) error {
@@ -219,14 +229,24 @@ func parseFlags() *Config {
 	if set["tunnel-name"] {
 		cfg.TunnelName = tunnelName
 	}
+	if set["passthrough"] {
+		cfg.Passthrough = passthrough
+	}
+	if set["relay-tunnel-hosts"] {
+		cfg.RelayHosts = relayHosts
+	}
 	if set["working-dir"] {
 		cfg.WorkingDir = workingDir
+	}
+	if set["log-file"] {
+		cfg.LogFile = logFile
 	}
 	if len(scriptIDs) > 0 {
 		cfg.ScriptIDs = scriptIDs
 	}
 
 	cfg.WorkingDir = expandHome(cfg.WorkingDir)
+	cfg.LogFile = expandHome(cfg.LogFile)
 
 	return cfg
 }
@@ -269,7 +289,7 @@ func normalizeWorkerURL(u string) string {
 	return "https://" + u
 }
 
-func setupLogger(level string) {
+func setupLogger(level, logFile string) {
 	var lvl slog.Level
 	switch strings.ToLower(level) {
 	case "debug":
@@ -281,6 +301,18 @@ func setupLogger(level string) {
 	default:
 		lvl = slog.LevelInfo
 	}
-	slog.SetDefault(slog.New(slog.NewTextHandler(os.Stderr,
+	var w io.Writer = os.Stderr
+	if logFile != "" {
+		if dir := filepath.Dir(logFile); dir != "" && dir != "." {
+			_ = os.MkdirAll(dir, 0o755)
+		}
+		f, err := os.OpenFile(logFile, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "log-file %q: %v (using stderr)\n", logFile, err)
+		} else {
+			w = f
+		}
+	}
+	slog.SetDefault(slog.New(slog.NewTextHandler(w,
 		&slog.HandlerOptions{Level: lvl})))
 }

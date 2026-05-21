@@ -53,6 +53,10 @@ var directGoogleSuffixes = []string{
 	"appspot.com",
 }
 
+var defaultRelaySuffixes = []string{
+	"googlevideo.com",
+}
+
 func classify(host string) routeMode {
 	h := strings.ToLower(strings.TrimSuffix(host, "."))
 	if hostHasSuffix(h, sniRewriteSuffixes) {

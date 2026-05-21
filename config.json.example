@@ -10,9 +10,12 @@
     "worker_url": "",
     "tcp_tunnel_hosts": "",
     "http_tunnel_hosts": "",
+    "relay_tunnel_hosts": "",
     "bypass_ss": false,
     "tunnel": false,
     "tunnel_ip": "198.18.0.1/15",
     "tunnel_name": "",
-    "working_dir": "~/.gorelay"
+    "passthrough": false,
+    "working_dir": "~/.gorelay",
+    "log_file": ""
 }
