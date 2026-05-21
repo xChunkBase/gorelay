@@ -69,7 +69,6 @@ func openTUN(name string, ip netip.Prefix, workingDir string) (tunDevice, restor
 	if !ip.Addr().Is4() {
 		return nil, nil, fmt.Errorf("only IPv4 prefixes supported, got %s", ip)
 	}
-
 	if name == "" {
 		name = "gorelay"
 	}
@@ -88,24 +87,89 @@ func openTUN(name string, ip netip.Prefix, workingDir string) (tunDevice, restor
 		_ = deleteTunnelState(workingDir)
 	}
 
+	origIface, origGateway, origIfindex, err := defaultRoute()
+	if err != nil {
+		return nil, nil, fmt.Errorf("snapshot default route: %w", err)
+	}
+	origLuid, err := windowsConvertIndexToLuid(uint32(origIfindex))
+	if err != nil {
+		return nil, nil, fmt.Errorf("get LUID for %s: %w", origIface, err)
+	}
+
 	adapter, err := wintunCreateAdapter(name)
 	if err != nil {
 		return nil, nil, err
 	}
-
-	luid := adapter.LUID()
+	tunLuid := adapter.LUID()
 
 	addr4 := ip.Addr().As4()
-	if err := windowsAssignInterfaceAddr(luid, addr4, uint8(ip.Bits())); err != nil {
+	if err := windowsAssignInterfaceAddr(tunLuid, addr4, uint8(ip.Bits())); err != nil {
 		adapter.Close()
 		return nil, nil, fmt.Errorf("assign IP %s: %w", ip, err)
 	}
 
+	var installedBypass []netip.Addr
+	addBypass := func(targets []netip.Addr, label string) {
+		for _, target := range targets {
+			if err := windowsAddRoute(origLuid, target, 32, origGateway, 10); err != nil {
+				slog.Warn("tunnel: bypass route failed",
+					"ip", target, "kind", label, "via", origIface, "err", err)
+				continue
+			}
+			installedBypass = append(installedBypass, target)
+		}
+	}
+
+	var dnsList, hostsList []netip.Addr
+	if origGateway.IsValid() {
+		dnsList = dnsServers(origGateway)
+		hostsList = hostsFileIPs()
+		addBypass(dnsList, "dns")
+		addBypass(hostsList, "hosts")
+	} else {
+		slog.Warn("tunnel: original default route has no gateway, skipping bypass routes",
+			"iface", origIface)
+	}
+
+	if err := windowsAddRoute(tunLuid, netip.IPv4Unspecified(), 0, ip.Addr(), 1); err != nil {
+		for _, target := range installedBypass {
+			_ = windowsDelRoute(origLuid, target, 32)
+		}
+		adapter.Close()
+		return nil, nil, fmt.Errorf("default route via %s: %w", name, err)
+	}
+
 	session, err := adapter.StartSession(0x80000)
 	if err != nil {
+		_ = windowsDelRoute(tunLuid, netip.IPv4Unspecified(), 0)
+		for _, target := range installedBypass {
+			_ = windowsDelRoute(origLuid, target, 32)
+		}
 		adapter.Close()
 		return nil, nil, fmt.Errorf("start WinTun session: %w", err)
 	}
+
+	setBypassInterface(origIface)
+
+	bypassIPStrs := make([]string, 0, len(installedBypass))
+	for _, target := range installedBypass {
+		bypassIPStrs = append(bypassIPStrs, target.String())
+	}
+	if err := writeTunnelState(workingDir, tunnelState{
+		PID:       os.Getpid(),
+		TUNName:   name,
+		OrigIface: origIface,
+		BypassIPs: bypassIPStrs,
+	}); err != nil {
+		slog.Warn("write tunnel state", "err", err)
+	}
+
+	slog.Info("tunnel installed",
+		"tun", name,
+		"tun_ip", ip,
+		"bypass_iface", origIface,
+		"dns_routes", len(dnsList),
+		"hosts_routes", len(hostsList))
 
 	t := &windowsTUN{
 		adapter: adapter,
@@ -114,16 +178,12 @@ func openTUN(name string, ip netip.Prefix, workingDir string) (tunDevice, restor
 		mtu:     windowsDefaultMTU,
 	}
 
-	if err := writeTunnelState(workingDir, tunnelState{
-		PID:     os.Getpid(),
-		TUNName: name,
-	}); err != nil {
-		slog.Warn("write tunnel state", "err", err)
-	}
-
-	slog.Info("tunnel up", "iface", name, "ip", ip)
-
 	restore := func() error {
+		clearBypassInterface()
+		for _, target := range installedBypass {
+			_ = windowsDelRoute(origLuid, target, 32)
+		}
+		_ = windowsDelRoute(tunLuid, netip.IPv4Unspecified(), 0)
 		err := t.Close()
 		_ = deleteTunnelState(workingDir)
 		return err
